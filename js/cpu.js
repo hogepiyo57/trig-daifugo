@@ -22,7 +22,7 @@ export const CPU_CHALLENGE_RATE = 0.7;
 export const CPU_TIMING = {
   think: 1000,        // ふつうの手番
   afterHuman: 1500,   // 人間が直前に出した直後（チャレンジを押す余裕を残す）
-  afterFoul: 2500,    // CPU が反則を出した直後（人間が気づいて押せるように）
+  afterCpu: 3000,     // CPU が出した直後（反則かどうかに関係なく同じ。人間がチャレンジを押せるように、また待ち時間で反則が分からないように）
 };
 
 /** CPU の名前（人数の上限4人ぶん） */
@@ -142,7 +142,7 @@ export function cpuDelay(game, humanIds, timing = CPU_TIMING) {
   const lp = game.lastPlay;
   if (lp && lp.status === 'open') {
     if (humanIds.includes(lp.by)) return timing.afterHuman;
-    if (!lp.legal) return timing.afterFoul;
+    return timing.afterCpu;
   }
   return timing.think;
 }

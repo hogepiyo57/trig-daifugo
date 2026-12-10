@@ -34,7 +34,7 @@ test('反則の確率：なし=0、ときどき=約10%、よく=約25%（既定�
   assert.equal(foulRateOf('でたらめ'), 0.1);
   assert.equal(normalizeFoulLevel('often'), 'often');
   assert.equal(CPU_CHALLENGE_RATE, 0.7);
-  assert.deepEqual(CPU_TIMING, { think: 1000, afterHuman: 1500, afterFoul: 2500 });
+  assert.deepEqual(CPU_TIMING, { think: 1000, afterHuman: 1500, afterCpu: 3000 });
 });
 
 test('legalPlays：場が空なら、同じ値の組（ジョーカー入りも）をすべて数え、どれも rules.js で正当', () => {
@@ -164,7 +164,7 @@ test('pickChallenger：出した本人以外の CPU（上がっていない人�
   assert.equal(pickChallenger(g, []), null);
 });
 
-test('cpuDelay：ふつう1秒、人間の出しの直後は1.5秒、CPU の反則の直後は2.5秒', () => {
+test('cpuDelay：ふつう1秒、人間の出しの直後は1.5秒、CPU の出しの直後は（反則かどうかに関係なく）3秒', () => {
   let g = fixedGame({ p1: ['s1-sin30', 's1-sin90', 's1-tan60'], c1: ['s1-sin30', 's1-sin90', 's1-cos0'], c2: ['s1-cos120'] }, { firstSeat: 0 });
   assert.equal(cpuDelay(g, ['p1']), 1000);
   g = act(g, { type: 'play', pid: 'p1', cardIds: ['s1-tan60'] });
@@ -173,6 +173,9 @@ test('cpuDelay：ふつう1秒、人間の出しの直後は1.5秒、CPU の反�
   assert.equal(cpuDelay(g, ['p1']), 1000, '合法な出しのあとや、パスのあとはふつう');
   let h = fixedGame({ p1: ['s1-tan60'], c1: ['s1-sin30', 's1-sin90'], c2: ['s1-cos120'] }, { firstSeat: 1 });
   h = act(h, { type: 'play', pid: 'c1', cardIds: ['s1-sin30', 's1-sin90'] });   // CPU の反則
-  assert.equal(cpuDelay(h, ['p1']), 2500);
-  assert.equal(cpuDelay(h, ['p1'], { think: 0, afterHuman: 0, afterFoul: 0 }), 0, 'テストでは0に差し替えられる');
+  assert.equal(cpuDelay(h, ['p1']), 3000);
+  let k = fixedGame({ p1: ['s1-tan60'], c1: ['s1-sin30', 's1-cos120'], c2: ['s1-cos120'] }, { firstSeat: 1 });
+  k = act(k, { type: 'play', pid: 'c1', cardIds: ['s1-sin30'] });   // CPU の正しい出し
+  assert.equal(cpuDelay(k, ['p1']), 3000, '正しい出しのあとも同じ（待ち時間で反則が分からない）');
+  assert.equal(cpuDelay(h, ['p1'], { think: 0, afterHuman: 0, afterCpu: 0 }), 0, 'テストでは0に差し替えられる');
 });

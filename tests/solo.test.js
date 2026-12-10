@@ -142,7 +142,7 @@ test('人間役が毎回チャレンジを押しても、最後まで終わる',
   }
 });
 
-test('CPU の反則をチャレンジすると、手札に戻って公開カードになる。次の CPU は約2.5秒遅れて動く', async () => {
+test('CPU の反則をチャレンジすると、手札に戻って公開カードになる。次の CPU は約3秒遅れて動く', async () => {
   const e = env({ seed: 3, net: { firstSeat: 1 } });   // コンピュータ1 が先手
   await e.net.start({ name: 'あ', opponents: 2, foul: 'often' });
   assert.equal(e.view.pub.turn, 'c1');
@@ -156,7 +156,7 @@ test('CPU の反則をチャレンジすると、手札に戻って公開カー�
   assert.equal(lp.by, 'c1');
   assert.equal(e.view.pub.turn, 'c2');
   assert.equal(e.queue.length, 1);
-  assert.equal(e.queue[0].ms, 2500, 'CPU の反則のあとは、人間が気づけるよう約2.5秒');
+  assert.equal(e.queue[0].ms, 3000, 'CPU が出したあとは、人間が気づけるよう約3秒');
   assert.equal(canChallenge(e.view.pub, 'p1'), true);
   assert.equal(e.view.pub.handCounts.c1, before - lp.cardIds.length);
 
