@@ -8,6 +8,8 @@ import { cardTex, cardValue, valueTex } from './cards.js';
 import { requirementText, MAX_PLAY } from './rules.js';
 import { canChallenge, recommendedDeck, normalizeSettings, DEFAULT_SETTINGS } from './game.js';
 import { buildDemo } from './demo.js';
+import { buildJoinLink, readRoomParam } from './join-link.js';
+import { qrMatrix, qrSvg } from './qr-view.js';
 // pub・room・members はほかの端末が書く値。innerHTML に入れるときは必ず esc / num / safeCards などを通す
 import { esc, num, arr, obj, safeCard, safeCards, explainTexOf, texInlineSafe } from './safe-view.js';
 
@@ -51,6 +53,10 @@ const ui = {
   gameNo: null,              // （オンライン）いま表示しているゲームの番号
   seenConnSeq: 0,            // （オンライン）通信のお知らせ
   confirmClose: false,       // ホストの「退室」：ルームを閉じるかの確認を表示中
+  confirmEnd: false,         // ホストの「ゲームを終了する」：確認を表示中（対戦画面）
+  confirmAbandon: false,     // ホスト不在：「ルームを削除する」確認を表示中
+  joinCode: [],              // 参加画面の4つの箱に入れておく数字（QR のリンクの ?room= など）
+  focusJoinName: false,      // 参加画面を描いたら、ニックネーム欄にフォーカスを当てる
 };
 
 // ---------- 小道具 ----------
@@ -190,9 +196,9 @@ function joinHtml() {
     <h2>ルームに入る</h2>
     <div class="panel">
       <span class="field-label">ルームコード（4桁）</span>
-      <div class="code-boxes">${[0, 1, 2, 3].map(i => `<input inputmode="numeric" maxlength="1" class="code-box" data-i="${i}" autocomplete="off">`).join('')}</div>
+      <div class="code-boxes">${[0, 1, 2, 3].map(i => `<input inputmode="numeric" maxlength="1" class="code-box" data-i="${i}" autocomplete="off" value="${esc(ui.joinCode[i] ?? '')}">`).join('')}</div>
       <span class="field-label" style="margin-top:14px">ニックネーム</span>
-      <input class="text-input" id="join-name" maxlength="10" placeholder="なまえ" value="">
+      <input class="text-input" id="join-name" maxlength="10" placeholder="なまえ" value="${esc(ui.name)}">
     </div>
     <div class="row-btns">
       <button class="btn" data-act="join-back">戻る</button>
@@ -211,11 +217,28 @@ function devBarHtml() {
   const turnBtn = V.pub && V.pub.turn && V.pub.turn !== V.me ? '<button class="btn small" data-act="dev-turn">手番の人へ</button>' : '';
   const waitBtns = V.room.status === 'waiting'
     ? '<button class="btn small" data-act="dev-add">仮の参加者を追加</button><button class="btn small" data-act="dev-join">参加画面で入る</button>' : '';
-  return `<div class="devbar">ローカルモード（開発用）　プレイヤーの切り替え：<select data-act="dev-switch">${opts}</select>${turnBtn}${waitBtns}</div>`;
+  const hostBtns = '<button class="btn small" data-act="dev-host-toggle">ホストの切断／復帰</button><button class="btn small" data-act="dev-advance">60秒進める</button>';
+  return `<div class="devbar">ローカルモード（開発用）　プレイヤーの切り替え：<select data-act="dev-switch">${opts}</select>${turnBtn}${waitBtns}${hostBtns}</div>`;
+}
+
+// 参加用の QR（同じリンクなら作り直さない）
+let qrCache = { link: '', svg: '' };
+/** 待機室の QR の枠。リンクが作れない・QR が作れないときは空（ルームコードの表示だけにする） */
+function qrBlockHtml(code) {
+  try {
+    const link = buildJoinLink(location.origin + location.pathname, code);
+    if (!link) return '';
+    if (qrCache.link !== link) qrCache = { link, svg: qrSvg(qrMatrix(link)) };
+    const svg = qrCache.svg; // 数値の座標だけで作った SVG。リンクの文字列は入っていない
+    return `<div class="qr-box">${svg}<p class="qr-note">２次元コードを読み取ると、参加画面が開きます</p></div>`;
+  } catch {
+    return '';
+  }
 }
 
 function waitHtml() {
   const r = V.room;
+  const qr = qrBlockHtml(r.code);
   const isHost = V.me === r.hostId;
   const rows = [];
   const max = Math.min(5, num(r.settings.maxPlayers));
@@ -227,10 +250,15 @@ function waitHtml() {
   }
   return `<main class="lobby">
     <h2>待機室</h2>
-    <p style="margin:0;font-weight:800">ルームコード</p>
-    <p class="room-code">${esc(r.code)}</p>
-    <p class="summary">${summaryText(r.settings)}</p>
-    <div class="panel"><ul class="members">${rows.join('')}</ul></div>
+    <div class="wait-grid${qr ? ' has-qr' : ''}">
+      <div class="wait-code">
+        <p style="margin:0;font-weight:800">ルームコード</p>
+        <p class="room-code">${esc(r.code)}</p>
+      </div>
+      ${qr}
+      <p class="summary">${summaryText(r.settings)}</p>
+      <div class="panel"><ul class="members">${rows.join('')}</ul></div>
+    </div>
     ${isHost
       ? `<button class="btn primary big" data-act="start" ${r.members.length < 2 ? 'disabled' : ''}>ゲーム開始（${num(r.members.length)}人）</button>`
       : '<p class="waiting-msg">ホストの開始を待っています</p>'}
@@ -333,7 +361,6 @@ function gameHtml() {
       ${myTurn ? '<div class="turn-band">あなたの番</div>' : ''}
       <div class="opts">革命：<b>${pub.revolution ? 'オン（強弱が逆）' : 'オフ'}</b>　0切り：<b>${onoff(st.zeroCut)}</b>　ヒント：<b>${esc(hintLabel(st.hint))}</b>${st.revolution ? '' : '　（革命なし）'}</div>
       ${lastCall ? '<div class="last-call">最後の出しです。チャレンジするか、パスで確定</div>' : ''}
-      ${V.room && V.room.hostId !== me && isOffline(V.room.hostId) ? '<div class="host-off">ホストが再接続中です。ゲームを中断しています</div>' : ''}
     </div>
     <div class="seats">${seats}</div>
     <div class="table">
@@ -348,6 +375,7 @@ function gameHtml() {
       <span>${meDone ? `上がり（${num(finished.indexOf(me) + 1)}位）` : `残り ${num(hand.length)}枚`}</span>
       <span class="pub-count ${myRevealed.size ? '' : 'zero'}">公開 ${num(myRevealed.size)}</span>
       ${skip[me] ? '<span>次の手番は1回休み</span>' : ''}
+      ${V.room && V.room.hostId === me ? '<button class="btn small end-game" data-act="end-game">ゲームを終了する</button>' : ''}
     </div>
     <div class="hand-row">
       <div class="hand">${handHtml}</div>
@@ -414,6 +442,43 @@ function confirmCloseHtml() {
   </div></div>`;
 }
 
+/** ホストの「ゲームを終了する」：途中で打ち切って待機室に戻すかの確認 */
+function confirmEndHtml() {
+  return `<div class="overlay"><div class="dialog">
+    <h2 style="margin:0">ゲームを終了しますか？</h2>
+    <p style="margin:0;font-weight:700">途中で打ち切って、全員が待機室に戻ります。ルームは残ります。</p>
+    <div class="row-btns">
+      <button class="btn" data-act="end-cancel">やめる</button>
+      <button class="btn primary" data-act="end-ok">終了する</button>
+    </div>
+  </div></div>`;
+}
+
+/** ホスト不在：ルームを削除して全員トップに戻すかの確認 */
+function confirmAbandonHtml() {
+  return `<div class="overlay"><div class="dialog">
+    <h2 style="margin:0">ルームを削除しますか？</h2>
+    <p style="margin:0;font-weight:700">ホストがいません。ルームを削除して、全員がトップに戻ります。</p>
+    <div class="row-btns">
+      <button class="btn" data-act="abandon-cancel">やめる</button>
+      <button class="btn primary" data-act="abandon-ok">削除する</button>
+    </div>
+  </div></div>`;
+}
+
+/** ホスト不在の状態（ホスト以外の端末だけ）。{ gone, canDelete } */
+function hostState() {
+  const st = V?.room && net.hostStatus ? net.hostStatus() : null;
+  return { gone: !!st?.gone, canDelete: !!st?.canDelete };
+}
+
+/** 画面の上に出す、ホスト不在のお知らせ。60秒たつと「ゲームを終了する」ボタンも出る */
+function hostBarHtml() {
+  const st = hostState();
+  if (!st.gone) return '';
+  return `<div class="host-gone-bar" role="status"><span>ホストの接続が切れています。戻るのを待っています</span>${st.canDelete ? '<button class="btn small" data-act="abandon">ゲームを終了する</button>' : ''}</div>`;
+}
+
 function coverHtml(pid) {
   return `<div class="overlay cover"><div class="dialog">
     <h2 style="margin:0">${esc(nameOf(pid))}の画面に切り替えます</h2>
@@ -423,12 +488,20 @@ function coverHtml(pid) {
 }
 
 // ---------- 描画 ----------
+let hostKey = '';   // 画面に出しているホスト不在の状態（変わったときだけ描き直す）
+const hostKeyOf = st => (st.gone ? (st.canDelete ? 'gone-delete' : 'gone') : '');
 function render() {
   const scr = currentScreen();
   const html = { top: topHtml, setup: setupHtml, join: joinHtml, rules: rulesHtml, wait: waitHtml, game: gameHtml, result: resultHtml }[scr]();
-  app.innerHTML = html;
+  const host = hostState();
+  hostKey = hostKeyOf(host);
+  app.innerHTML = html + hostBarHtml();
+  if (scr !== 'game') ui.confirmEnd = false;
+  if (!host.gone) ui.confirmAbandon = false;
   let ov = '';
   if (ui.confirmClose && (scr === 'wait' || scr === 'result')) ov = confirmCloseHtml();
+  else if (ui.confirmEnd) ov = confirmEndHtml();
+  else if (ui.confirmAbandon) ov = confirmAbandonHtml();
   else if (ui.cover) ov = coverHtml(ui.cover);
   else if (ui.judge && (scr === 'game' || scr === 'result')) ov = judgeHtml(ui.judge);
   overlayRoot.innerHTML = ov;
@@ -445,6 +518,15 @@ function afterRender() {
   const hand = app.querySelector('.hand');
   if (hand) layoutHand(hand, scale);
   fitFaces();
+  // QR のリンクから開いたときは、参加画面のニックネーム欄にフォーカスを当てる（1回だけ）
+  if (ui.focusJoinName) {
+    const nameInput = app.querySelector('#join-name');
+    if (nameInput) {
+      ui.focusJoinName = false;
+      nameInput.focus();
+      nameInput.setSelectionRange(nameInput.value.length, nameInput.value.length);
+    }
+  }
 }
 
 function setCardVars(el, cw) {
@@ -493,7 +575,11 @@ net.subscribe(v => {
   V = v;
   // ルームが無くなったら（ホストが閉じた・自分が退室した）トップに戻る
   if (hadRoom && !v.room) { ui.screen = 'top'; ui.forceJoin = false; }
-  if (!v.room) ui.confirmClose = false;
+  if (!v.room) { ui.confirmClose = false; ui.confirmEnd = false; ui.confirmAbandon = false; }
+  // ゲームが打ち切られて待機室に戻ったら、前のゲームの判定は出さない
+  if (v.room?.status === 'waiting') ui.judge = null;
+  // すでにルームに入っている（リロードで戻れた）ときは、?room= より復帰を優先する
+  if (v.room) { ui.joinCode = []; ui.focusJoinName = false; }
   if (prevMe !== v.me) { ui.selected.clear(); ui.bubble = null; }
   // （オンライン）通信のお知らせ（「ルームが閉じられました」など）
   if (v.conn && v.conn.seq > ui.seenConnSeq) {
@@ -544,7 +630,7 @@ document.addEventListener('click', async e => {
   }
   const act = el.dataset.act;
   switch (act) {
-    case 'go': ui.screen = el.dataset.to; render(); break;
+    case 'go': ui.screen = el.dataset.to; ui.joinCode = []; render(); break;
     case 'set': {
       const key = el.dataset.key;
       let val = el.dataset.val;
@@ -567,11 +653,12 @@ document.addEventListener('click', async e => {
       if (!/^\d{4}$/.test(code)) { toast('ルームコードは4桁の数字です', 'error'); return; }
       if (!name) { toast('ニックネームを入れてください', 'error'); return; }
       const r = await call(net.joinRoom(code, name));
-      if (r?.ok) { ui.forceJoin = false; render(); }
+      if (r?.ok) { ui.forceJoin = false; ui.joinCode = []; clearRoomParam(); render(); }
       break;
     }
     case 'join-back':
       if (ui.forceJoin) ui.forceJoin = false; else ui.screen = 'top';
+      ui.joinCode = [];
       render();
       break;
     case 'start': await call(net.startGame()); break;
@@ -582,6 +669,16 @@ document.addEventListener('click', async e => {
       break;
     case 'close-cancel': ui.confirmClose = false; render(); break;
     case 'close-ok': ui.confirmClose = false; ui.screen = 'top'; ui.judge = null; await call(net.leave()); break;
+    case 'end-game': ui.confirmEnd = true; render(); break;
+    case 'end-cancel': ui.confirmEnd = false; render(); break;
+    case 'end-ok':
+      ui.confirmEnd = false; ui.judge = null; ui.seenEventSeq = 0; ui.seenNoticeSeq = 0; ui.selected.clear(); ui.bubble = null;
+      await call(net.endGame());
+      render();
+      break;
+    case 'abandon': ui.confirmAbandon = true; render(); break;
+    case 'abandon-cancel': ui.confirmAbandon = false; render(); break;
+    case 'abandon-ok': ui.confirmAbandon = false; ui.screen = 'top'; ui.judge = null; await call(net.closeAbandoned()); break;
     case 'rematch': ui.judge = null; ui.seenEventSeq = 0; ui.seenNoticeSeq = 0; await call(net.rematch()); break;
     case 'play': {
       const ids = [...ui.selected];
@@ -600,6 +697,8 @@ document.addEventListener('click', async e => {
     case 'cover-open': ui.cover = null; render(); break;
     case 'dev-add': await call(Promise.resolve(net.dev.addDummy())); break;
     case 'dev-join': ui.forceJoin = true; render(); break;
+    case 'dev-host-toggle': if (V?.room) await call(Promise.resolve(net.dev.setHostOffline(!isOffline(V.room.hostId)))); break;
+    case 'dev-advance': await call(Promise.resolve(net.dev.advanceClock(60000))); break;
     case 'dev-turn': if (V?.pub?.turn) devSwitch(V.pub.turn); break;
     default: break;
   }
@@ -617,9 +716,11 @@ document.addEventListener('change', e => {
 
 document.addEventListener('input', e => {
   const t = e.target;
-  if (t.id === 'host-name') ui.name = t.value;
+  if (t.id === 'host-name' || t.id === 'join-name') ui.name = t.value;
   if (t.classList.contains('code-box')) {
     t.value = t.value.replace(/\D/g, '').slice(-1);
+    // 描き直されても入れた数字が消えないよう、箱の中身を覚えておく
+    ui.joinCode = [...document.querySelectorAll('.code-box')].map(b => b.value);
     if (t.value) t.parentElement.querySelector(`.code-box[data-i="${Number(t.dataset.i) + 1}"]`)?.focus();
   }
 });
@@ -661,9 +762,36 @@ document.addEventListener('contextmenu', e => { if (e.target.closest('.card')) e
 
 window.addEventListener('resize', () => requestAnimationFrame(afterRender));
 
+// ホスト不在の表示は、時間がたつと変わる（60秒でボタンが出る）。変わったときだけ描き直す
+setInterval(() => {
+  if (!V?.room) return;
+  const st = hostState();
+  if (hostKeyOf(st) !== hostKey) render();
+}, 1000);
+
+// ---------- QR の参加リンク（?room=4827）から開いたとき ----------
+/** 入室できたら、アドレスバーの ?room= を消す（ほかの ?demo= などは残す）。復帰はルームコードの保存で行うので影響しない */
+function clearRoomParam() {
+  try {
+    const u = new URL(location.href);
+    if (!u.searchParams.has('room')) return;
+    u.searchParams.delete('room');
+    history.replaceState(null, '', u.pathname + u.search + u.hash);
+  } catch { /* 消せなくても困らない */ }
+}
+
 // ---------- デモ表示（?demo=game など。画面確認用） ----------
 const params = new URLSearchParams(location.search);
 const demo = params.get('demo');
+const roomParam = readRoomParam(location.search);
+if (roomParam && !demo && !V?.room) {
+  // 正しい形のコードなら、トップではなく参加画面を開いてコードを入れておく。
+  // すでにルームに入っている端末は、currentScreen() が復帰を優先する（subscribe でも後から取り消す）
+  ui.screen = 'join';
+  ui.joinCode = [...roomParam];
+  ui.focusJoinName = true;
+  render();
+}
 if (demo) {
   if (['top', 'setup', 'join', 'rules'].includes(demo)) { ui.screen = demo; render(); }
   else {

@@ -11,17 +11,25 @@
 import { createGame, applyAction, publicState, handOf, normalizeSettings } from './game.js';
 
 export const NET_KIND = 'local';
+/** ホストの接続が切れてから、ほかの参加者がルームを削除できるようになるまでの時間（net.js と同じ） */
+export const HOST_ABSENT_MS = 60000;
 
 export function createNet() {
   let room = null;
   let game = null;       // 進行役の全状態（ローカルではこのブラウザが持つ）
   let me = null;
   let idSeq = 0;
+  let hostOffAt = null;  // （開発用）ホストを切断状態にした時刻。null なら接続中
+  let clockSkew = 0;     // （開発用）時計を進めた分（ms）
   const listeners = new Set();
 
   const newId = () => `p${++idSeq}`;
+  const nowMs = () => Date.now() + clockSkew;
+  /** 開発用の切断スイッチを反映した参加者の一覧（ホストを切断状態にできる） */
+  const membersView = () => room.members.map(m => (m.id === room.hostId && hostOffAt !== null
+    ? { ...m, connected: false, disconnectedAt: hostOffAt } : m));
   const view = () => ({
-    room: room ? { code: room.code, hostId: room.hostId, settings: room.settings, members: room.members.slice(), status: room.status } : null,
+    room: room ? { code: room.code, hostId: room.hostId, settings: room.settings, members: membersView(), status: room.status } : null,
     me,
     pub: game ? publicState(game) : null,
     hand: game && me ? handOf(game, me) : [],
@@ -42,6 +50,7 @@ export function createNet() {
       const id = newId();
       room = { code: makeCode(), hostId: id, settings: normalizeSettings(settings), members: [{ id, name: name || 'ホスト' }], status: 'waiting' };
       game = null;
+      hostOffAt = null;
       me = id;
       emit();
       return ok({ code: room.code, myId: id });
@@ -70,7 +79,7 @@ export function createNet() {
           room = null; game = null;
         }
       }
-      if (!room) game = null;
+      if (!room) { game = null; hostOffAt = null; }
       me = room ? room.members[0]?.id ?? null : null;
       emit();
       return ok();
@@ -90,6 +99,33 @@ export function createNet() {
       if (!room) return ng('ルームがありません');
       game = createGame({ settings: room.settings, players: room.members });
       room.status = 'playing';
+      emit();
+      return ok();
+    },
+
+    /** （ホストだけ）ゲームを途中で打ち切り、全員を待機室に戻す */
+    async endGame() {
+      if (!room) return ng('ルームがありません');
+      if (me !== room.hostId) return ng('ゲームを終了できるのはホストだけです');
+      if (room.status !== 'playing') return ng('ゲーム中ではありません');
+      game = null;
+      room.status = 'waiting';
+      emit();
+      return ok();
+    },
+
+    /** ホスト不在の状態（net.js と同じ形）。ローカルでは開発用のスイッチでホストを切断状態にしたときだけ */
+    hostStatus() {
+      if (!room || me === room.hostId || hostOffAt === null) return { gone: false, since: null, canDelete: false };
+      return { gone: true, since: hostOffAt, canDelete: nowMs() - hostOffAt >= HOST_ABSENT_MS };
+    },
+
+    /** （ホスト以外）ホストが60秒以上いないルームを削除して、トップに戻る */
+    async closeAbandoned() {
+      const st = api.hostStatus();
+      if (!st.gone) return ng('ホストはつながっています');
+      if (!st.canDelete) return ng('ホストが戻るのを、もう少し待ってください');
+      room = null; game = null; me = null; hostOffAt = null;
       emit();
       return ok();
     },
@@ -118,8 +154,17 @@ export function createNet() {
         return ok();
       },
       members: () => room?.members.slice() ?? [],
+      /** ホストの切断／復帰を再現する（切断すると、ほかの参加者の画面にホスト不在の表示が出る） */
+      setHostOffline(off) {
+        if (!room) return ng('ルームがありません');
+        hostOffAt = off ? (hostOffAt ?? nowMs()) : null;
+        emit();
+        return ok();
+      },
+      /** 時計を進める（ホスト不在の60秒待ちを飛ばす） */
+      advanceClock(ms) { clockSkew += Number(ms) || 0; emit(); return ok(); },
       /** デモ表示用: 任意の状態を流し込む */
-      inject(r, g, myId) { room = r; game = g; me = myId; emit(); },
+      inject(r, g, myId) { room = r; game = g; me = myId; hostOffAt = null; emit(); },
     },
   };
 

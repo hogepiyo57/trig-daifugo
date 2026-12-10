@@ -6,7 +6,7 @@
 //    新しく ${…} を足すとこのテストが失敗するので、点検して下の一覧に足す。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { esc, num, arr, obj, safeCard, safeCards, explainTexOf, isValueTex, texInlineSafe } from '../js/safe-view.js';
 import { templateExprs, normalizeExpr } from './template-scan.js';
 
@@ -141,9 +141,12 @@ const REVIEWED = {
   'offlineTag(m.id)': '決まった HTML か空', 'offlineTag(id)': '決まった HTML か空',
   // ---- 中身を esc / num で作った HTML をつなぐだけの変数・関数 ----
   'summaryText(r.settings)': '中で num / esc を通す',
-  opts: 'devBar の選択肢（esc 済み）', turnBtn: '決まった HTML', waitBtns: '決まった HTML',
+  opts: 'devBar の選択肢（esc 済み）', turnBtn: '決まった HTML', waitBtns: '決まった HTML', hostBtns: '決まった HTML（開発用のホスト切断・時計を進めるボタン）',
   "rows.join('')": '待機室の行（esc 済み）', rows: '結果の行（esc / num 済み）',
   'devBarHtml()': 'esc 済み',
+  // ---- 待機室の QR：数値の座標だけで作った SVG（リンクの文字列は入れない） ----
+  qr: 'qrBlockHtml() の結果。作れなければ空',
+  svg: 'qr-view.js の qrSvg() が数値の座標だけで組み立てた SVG',
   cls: '決まったクラス名をつないだもの', bubble: '公開カード（safeCards 済み）',
   seats: '席（esc / num 済み）', fieldInner: '場（esc / num / safeCards 済み）',
   fouls: '見逃された反則（esc / 作り直した TeX / texInline 済み）',
@@ -229,4 +232,30 @@ test('index.html：CSP の meta タグがある', () => {
   assert.ok(!/jsdelivr/.test(html), '外部の配信元（jsdelivr）に頼らない（KaTeX は vendor/katex に同梱）');
   // CSP は最初の <script>・<link> より前に置く
   assert.ok(html.indexOf('Content-Security-Policy') < html.indexOf('<link'), 'CSP は link より前');
+});
+
+test('index.html：読み込むファイルはすべて自分のサイト内（外部の配信元を読まない）', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const refs = [...html.matchAll(/<(?:script|link|img)\b[^>]*\b(?:src|href)="([^"]+)"/g)].map(m => m[1]);
+  assert.ok(refs.length >= 3, `読み込みの指定が少なすぎる（${refs.length}）`);
+  for (const r of refs) assert.ok(!/^(?:[a-z][a-z0-9+.-]*:)?\/\//i.test(r), `外部の配信元を読んでいる: ${r}`);
+});
+
+test('vendor/qrcode：QR 生成ライブラリ（qrcode-generator・MIT）が LICENSE つきで同梱されている', () => {
+  assert.ok(existsSync(new URL('../vendor/qrcode/qrcode.mjs', import.meta.url)), 'qrcode.mjs がない');
+  const lic = readFileSync(new URL('../vendor/qrcode/LICENSE', import.meta.url), 'utf8');
+  assert.match(lic, /MIT/);
+  assert.match(lic, /Kazuhiko Arase/);
+  const lib = readFileSync(new URL('../vendor/qrcode/qrcode.mjs', import.meta.url), 'utf8');
+  assert.match(lib, /export const qrcode\b/, 'ES Module として qrcode を export している');
+  // 外部通信・動的な実行をしない
+  for (const bad of [/\beval\s*\(/, /new Function\b/, /\bfetch\s*\(/, /XMLHttpRequest/, /WebSocket/, /\bimport\s*\(/, /^import\s/m]) {
+    assert.ok(!bad.test(lib), `ライブラリに ${bad} がある`);
+  }
+});
+
+test('ui.js：QR は img / data URL を使わず、リンクの文字列を HTML に入れない', () => {
+  assert.ok(!/createImgTag|createDataURL|createSvgTag|createTableTag|<img\b/.test(uiSrc), 'img / data URL を使っている');
+  assert.match(uiSrc, /qrSvg\(qrMatrix\(link\)\)/);
+  assert.ok(!/\$\{link\}/.test(uiSrc), 'リンクの文字列をテンプレートに入れている');
 });

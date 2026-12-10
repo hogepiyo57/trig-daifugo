@@ -106,7 +106,23 @@ button { font: inherit; color: inherit; }
 
 /* 待機室 */
 .room-code { font-size: clamp(3rem, 10vw, 5.5rem); font-weight: 900; letter-spacing: .25em; white-space: nowrap; margin: 0; padding-left: .25em; }
-.summary { font-weight: 700; text-align: center; }
+.summary { font-weight: 700; text-align: center; margin: 0; }
+/* 待機室：ルームコード・QR・人数／設定・参加者。広い画面ではコードの右に QR を置く */
+.wait-grid { display: flex; flex-direction: column; align-items: center; gap: 18px; width: min(720px, 100%); }
+.wait-code { display: flex; flex-direction: column; align-items: center; }
+.qr-box {
+  background: var(--white); border: var(--line) solid var(--navy); border-radius: var(--radius);
+  padding: 12px; display: flex; flex-direction: column; align-items: center; gap: 8px;
+  width: min(256px, 100%);
+}
+.qr-box svg { display: block; width: min(224px, 100%); height: auto; aspect-ratio: 1; }
+.qr-note { margin: 0; font-size: .8rem; font-weight: 700; text-align: center; text-wrap: balance; }
+@media (min-width: 820px) {
+  .wait-grid.has-qr { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 28px; align-items: start; justify-items: center; width: min(960px, 100%); }
+  .wait-grid.has-qr > .qr-box { grid-column: 2; grid-row: 1 / span 3; }
+  .wait-grid.has-qr > :not(.qr-box) { grid-column: 1; }
+  .wait-grid.has-qr .panel { width: 100%; }
+}
 .members { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
 .members li {
   border: 2.5px solid var(--navy); border-radius: 14px; padding: .5em .9em; font-weight: 800; background: var(--white);
@@ -120,7 +136,7 @@ button { font: inherit; color: inherit; }
 .devbar {
   position: fixed; left: 8px; bottom: 8px; z-index: 60;
   background: #FFFBEA; border: 2px dashed var(--navy); border-radius: 12px; padding: 4px 8px;
-  font-size: .8rem; display: flex; gap: 6px; align-items: center;
+  font-size: .8rem; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; max-width: calc(100vw - 16px);
 }
 .devbar select { font: inherit; border: 2px solid var(--navy); border-radius: 8px; }
 .game .devbar { left: auto; right: 8px; bottom: auto; top: 6px; }
@@ -312,4 +328,21 @@ button { font: inherit; color: inherit; }
 .seat.offline { border-style: dashed; }
 /* 開発用バーがある画面では、札はバーの中の文言で示す（ボタンに重ならないように） */
 body:has(.devbar) .mode-badge { display: none; }
-.host-off { color: var(--joker); font-weight: 800; display: flex; align-items: center; }
+
+/* ---------- ゲームの終了・ホスト不在 ---------- */
+/* 対戦画面の「ゲームを終了する」：二次ボタン（主ボタンの赤は使わない）。me-line の右端に置き、手札・場・チャレンジに重ならない */
+.me-line .end-game {
+  margin-left: auto; min-height: 30px; padding: 0 .8em; font-size: .8rem;
+  border-width: 2px; border-bottom-width: 3px; background: var(--cream);
+}
+/* ホスト不在のお知らせ：画面の上に固定。出ている間は画面本体を下げて重ならないようにする */
+.host-gone-bar {
+  position: fixed; top: 0; left: 0; right: 0; z-index: 40; min-height: 46px;
+  background: var(--joker); color: var(--navy); border-bottom: var(--line) solid var(--navy);
+  display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 4px 14px;
+  padding: 4px 12px; font-weight: 800;
+}
+.host-gone-bar .btn.small { min-height: 32px; }
+body:has(.host-gone-bar) .lobby { padding-top: calc(4vh + 48px); }
+body:has(.host-gone-bar) .game { padding-top: 50px; }
+body:has(.host-gone-bar) .game .devbar { top: 54px; }

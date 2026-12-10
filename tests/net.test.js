@@ -2,7 +2,8 @@
 // 実際の Firebase にはつながず、tests/fake-firebase.js のメモリ上の偽実装で動かす。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createNet, orderActions, toGameAction, memberList, ROOM_STORAGE_KEY, SLOT_COUNT, ROOMS_FULL_MESSAGE, ROOM_CLOSED_MESSAGE } from '../js/net.js';
+import { createNet, orderActions, toGameAction, memberList, ROOM_STORAGE_KEY, SLOT_COUNT, ROOMS_FULL_MESSAGE, ROOM_CLOSED_MESSAGE, ROOM_DELETED_MESSAGE, HOST_ABSENT_MS } from '../js/net.js';
+import { cardValue } from '../js/cards.js';
 import { createFakeServer, memoryStorage, SLOT_TTL_MS } from './fake-firebase.js';
 
 function lcg(seed) {
@@ -23,6 +24,7 @@ function makeWorld(t) {
     const net = createNet({
       backend: client.backend, storage, random: opt.random ?? lcg(uid.length * 7919 + nets.length),
       rng: opt.rng ?? lcg(42), actionTimeoutMs: opt.timeout ?? 3000,
+      now: opt.now ?? (() => server.clock),
     });
     nets.push(net);
     const p = { uid, client, storage, net, v: null };
@@ -530,4 +532,182 @@ test('ゲーム中の退室：席は残り「再接続中」になる', async t 
   assert.equal((await b2.net.joinRoom(code, 'B')).rejoined, true);
   await w.server.settle();
   assert.equal(host.v.room.members.find(m => m.id === 'b').connected, true);
+});
+
+// ---------- ゲームの打ち切り（ホスト）とホスト不在の救済 ----------
+test('ゲーム終了：全員が待機室に戻り、進行中のデータは消え、ルーム・席・members は残る。再開始で新しいゲーム', async t => {
+  const w = makeWorld(t);
+  const { code, host, others: [b, c], all } = await roomWith(w, ['h', 'b', 'c']);
+  await host.net.startGame();
+  await w.server.settle();
+  // 少し進めておく（hostState・pub が育っている状態）。値のちがう2枚を出して（反則）、チャレンジを当てて公開カードを作る
+  const tp = byId(all, host.v.pub.turn);
+  const h = tp.v.hand;
+  const second = h.find(x => cardValue(x) !== cardValue(h[0]) && !x.joker && !h[0].joker);
+  assert.ok(second, '値のちがう2枚がある');
+  assert.equal((await tp.net.play([h[0].id, second.id])).ok, true);
+  await w.server.settle();
+  const challenger = all.find(p => p !== tp);
+  assert.equal((await challenger.net.challenge(host.v.pub.lastPlay.playId)).ok, true);
+  await w.server.settle();
+  assert.ok(Object.values(host.v.pub.revealed ?? {}).flat().length > 0, '公開カードができている');
+  assert.ok(w.server.read(`rooms/${code}/pub`) && w.server.read(`rooms/${code}/hostState`));
+  // ホスト以外・待機中は終了できない
+  assert.deepEqual(await b.net.endGame(), { ok: false, error: 'ゲームを終了できるのはホストだけです' });
+  // ホストが終了する
+  assert.deepEqual(await host.net.endGame(), { ok: true });
+  await w.server.settle();
+  assert.equal(w.server.read(`rooms/${code}/meta/status`), 'waiting');
+  assert.equal(w.server.read(`rooms/${code}/meta/gameNo`), 1, 'gameNo は進めたまま（次の開始で 2 になる）');
+  for (const k of ['pub', 'hostState', 'hands', 'actions']) assert.equal(w.server.read(`rooms/${code}/${k}`), null, `${k} が残っている`);
+  assert.equal(w.server.read(`rooms/${code}/members/b/name`), 'B', 'members は残る');
+  assert.deepEqual(Object.values(w.server.read(`rooms/${code}/seats`)).sort(), ['b', 'c', 'h'], '席は残る');
+  assert.equal(w.server.read(`roomSlots/${w.server.read(`rooms/${code}/meta/slot`)}/code`), code, '枠も残る');
+  for (const p of all) {
+    assert.equal(p.v.room.status, 'waiting');
+    assert.equal(p.v.pub, null);
+    assert.deepEqual(p.v.hand, []);
+    assert.equal(p.v.room.members.length, 3);
+  }
+  // 打ち切ったあとに届いた操作は、ゲームが始まっていない扱い
+  assert.deepEqual(await b.net.pass(), { ok: false, error: 'ゲームが始まっていません' });
+  assert.deepEqual(await host.net.endGame(), { ok: false, error: 'ゲーム中ではありません' });
+  // 待機室に戻ると、空席に新しい人が入れる（既存メンバーの席は残る）
+  const d = w.player('d');
+  assert.equal((await d.net.joinRoom(code, 'D')).ok, true);
+  await w.server.settle();
+  assert.equal(w.server.read(`rooms/${code}/seats/s3`), 'd');
+  // ホストが「ゲーム開始」を押せば新しいゲームが始まる（前の状態は持ち越さない）
+  assert.equal((await host.net.startGame()).ok, true);
+  await w.server.settle();
+  assert.equal(w.server.read(`rooms/${code}/meta/gameNo`), 2);
+  for (const p of [...all, d]) {
+    assert.equal(p.v.room.status, 'playing');
+    assert.equal(p.v.pub.gameNo, 2);
+    assert.equal(p.v.pub.field, null, '前のゲームの場が残っていない');
+    assert.equal(Object.values(p.v.pub.revealed ?? {}).flat().length, 0, '前のゲームの公開カードが残っていない');
+    assert.equal(p.v.pub.lastPlay ?? null, null, '前のゲームの出しが残っていない');
+    assert.equal(p.v.pub.phase, 'playing');
+  }
+  assert.equal([...all, d].reduce((n, p) => n + p.v.hand.length, 0), 54, '4人なら54枚を配り直す');
+  // 新しいゲームも続けて進行できる
+  const p2 = byId([...all, d], host.v.pub.turn);
+  assert.equal((await p2.net.play([p2.v.hand[0].id])).ok, true);
+});
+
+test('ゲーム終了：待機中・結果画面では終了できない。ローカルのホスト権限は net 側でも確かめる', async t => {
+  const w = makeWorld(t);
+  const { host, all } = await roomWith(w, ['h', 'b']);
+  assert.deepEqual(await host.net.endGame(), { ok: false, error: 'ゲーム中ではありません' });
+  await host.net.startGame();
+  await w.server.settle();
+  assert.equal((await all[1].net.endGame()).ok, false);
+  assert.equal(host.v.room.status, 'playing', 'ホスト以外の終了は何も変えない');
+});
+
+test('disconnectedAt：切れるとサーバ時刻が書かれ、戻ると消える。つながっている間は無い', async t => {
+  const w = makeWorld(t);
+  const { code, host, others: [b] } = await roomWith(w, ['h', 'b']);
+  assert.equal(w.server.read(`rooms/${code}/members/h/disconnectedAt`), null);
+  assert.equal(w.server.read(`rooms/${code}/members/h/connected`), true);
+  host.client.goOffline();
+  await w.server.settle();
+  const at = w.server.read(`rooms/${code}/members/h/disconnectedAt`);
+  assert.equal(typeof at, 'number', 'サーバ時刻が入る');
+  assert.equal(w.server.read(`rooms/${code}/members/h/connected`), false);
+  const hm = b.v.room.members.find(m => m.id === 'h');
+  assert.equal(hm.connected, false);
+  assert.equal(hm.disconnectedAt, at);
+  host.client.goOnline();
+  await w.server.settle();
+  assert.equal(w.server.read(`rooms/${code}/members/h/disconnectedAt`), null, '戻ったら消える');
+  assert.equal(w.server.read(`rooms/${code}/members/h/connected`), true);
+  assert.equal('disconnectedAt' in b.v.room.members.find(m => m.id === 'h'), false);
+  // 退室したあとに、切断の予約が残ってルームを汚さない
+  await b.net.leave();
+  await w.server.settle();
+  b.client.goOffline();
+  await w.server.settle();
+  assert.equal(w.server.read(`rooms/${code}/members/b`), null);
+});
+
+test('ホスト不在：60秒たつまで削除できず（画面側も、ルールも）、60秒で参加者がルームを削除できる', async t => {
+  const w = makeWorld(t);
+  const { code, host, others: [b, c] } = await roomWith(w, ['h', 'b', 'c']);
+  await host.net.startGame();
+  await w.server.settle();
+  const slot = w.server.read(`rooms/${code}/meta/slot`);
+  // ホストがつながっている間は何も出ない・削除もできない
+  assert.deepEqual(c.net.hostStatus(), { gone: false, since: null, canDelete: false });
+  assert.equal((await c.net.closeAbandoned()).error, 'ホストはつながっています');
+  assert.deepEqual(host.net.hostStatus(), { gone: false, since: null, canDelete: false }, 'ホスト本人には出ない');
+  // ホストが落ちる
+  host.client.goOffline();
+  await w.server.settle();
+  const since = w.server.read(`rooms/${code}/members/h/disconnectedAt`);
+  assert.deepEqual(c.net.hostStatus(), { gone: true, since, canDelete: false });
+  // 60秒未満：画面側も、ルール（サーバ）も拒否する
+  w.server.clock = since + HOST_ABSENT_MS - 1;
+  assert.equal(c.net.hostStatus().canDelete, false);
+  assert.equal((await c.net.closeAbandoned()).error, 'ホストが戻るのを、もう少し待ってください');
+  await assert.rejects(c.client.backend.remove(`rooms/${code}`), { code: 'PERMISSION_DENIED' });
+  assert.ok(w.server.read(`rooms/${code}/meta`), 'ルームは残っている');
+  // ちょうど60秒：削除できる
+  w.server.clock = since + HOST_ABSENT_MS;
+  assert.equal(c.net.hostStatus().canDelete, true);
+  assert.deepEqual(await c.net.closeAbandoned(), { ok: true });
+  await w.server.settle();
+  assert.equal(w.server.read(`rooms/${code}`), null, 'ルームが消える');
+  assert.ok(w.server.read(`roomSlots/${slot}`), '枠はホストしか消せない：拒否されても放置（4時間で期限切れ）');
+  // 削除した人は、トップに戻る。ほかの人は「ホストがルームを閉じました」
+  assert.equal(c.v.room, null);
+  assert.equal(c.storage.getItem(ROOM_STORAGE_KEY), null);
+  assert.equal(c.v.conn.message, ROOM_DELETED_MESSAGE);
+  assert.equal(b.v.room, null);
+  assert.equal(b.v.conn.message, ROOM_CLOSED_MESSAGE);
+});
+
+test('ホスト不在：戻ってくれば表示は消え、60秒たっていても削除できない。メンバーでない人は削除できない', async t => {
+  const w = makeWorld(t);
+  const { code, host, others: [b] } = await roomWith(w, ['h', 'b']);
+  await host.net.startGame();
+  await w.server.settle();
+  host.client.goOffline();
+  await w.server.settle();
+  const since = w.server.read(`rooms/${code}/members/h/disconnectedAt`);
+  w.server.clock = since + HOST_ABSENT_MS + 5000;
+  assert.equal(b.net.hostStatus().canDelete, true);
+  // ルームに入っていない人（メンバーでない人）は、60秒たっていても削除できない
+  const x = w.player('x');
+  await x.net.ready;
+  await assert.rejects(x.client.backend.remove(`rooms/${code}`), { code: 'PERMISSION_DENIED' });
+  // ホストが戻る（リロードなど）：connected が true・disconnectedAt が消え、ゲームは続きから進む
+  host.client.goOnline();
+  await w.server.settle();
+  assert.equal(b.net.hostStatus().gone, false);
+  assert.equal((await b.net.closeAbandoned()).error, 'ホストはつながっています');
+  await assert.rejects(b.client.backend.remove(`rooms/${code}`), { code: 'PERMISSION_DENIED' });
+  assert.equal(host.v.pub.phase, 'playing');
+  assert.equal((await byId([host, b], host.v.pub.turn).net.play([byId([host, b], host.v.pub.turn).v.hand[0].id])).ok, true);
+});
+
+test('ホスト不在：端末の時計が進んでいて画面が「削除できる」と思っても、ルール（サーバ）が拒否すれば削除されず、ルームに残る', async t => {
+  const w = makeWorld(t);
+  const { code, host } = await roomWith(w, ['h']);
+  const c = w.player('c', { now: () => w.server.clock + 30000 });   // この端末の時計は30秒進んでいる
+  assert.equal((await c.net.joinRoom(code, 'C')).ok, true);
+  await w.server.settle();
+  await host.net.startGame();
+  await w.server.settle();
+  host.client.goOffline();
+  await w.server.settle();
+  const since = w.server.read(`rooms/${code}/members/h/disconnectedAt`);
+  w.server.clock = since + 40000;   // 本当は40秒。端末の時計では70秒
+  assert.equal(c.net.hostStatus().canDelete, true);
+  const r = await c.net.closeAbandoned();
+  assert.equal(r.ok, false);
+  assert.match(r.error, /^ルームを削除できませんでした/);
+  await w.server.settle();
+  assert.ok(w.server.read(`rooms/${code}/meta`), 'ルームは残る');
+  assert.equal(c.v.room?.code, code, 'ルームに残ったまま');
 });

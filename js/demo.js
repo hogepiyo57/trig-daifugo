@@ -31,7 +31,7 @@ export function buildDemo(kind, { hint } = {}) {
   if (kind === 'wait') {
     const st = normalizeSettings({ ...settings, maxPlayers: 4 });
     const members = NAMES.slice(0, 3).map((name, i) => ({ id: `p${i + 1}`, name }));
-    return { room: { code: '0427', hostId: 'p1', settings: st, members, status: 'waiting' }, game: null, me: 'p1' };
+    return { room: { code: '4827', hostId: 'p1', settings: st, members, status: 'waiting' }, game: null, me: 'p1' };
   }
 
   if (kind === 'game' || kind === 'bubble' || kind === 'judge' || kind === 'judge-ng') {

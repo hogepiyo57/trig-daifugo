@@ -6,7 +6,7 @@
 // - client.pause() でその端末への通知を止め、resume() でまとめて届ける（同時操作の再現用）。
 // - client.goOffline() で onDisconnect の予約を実行し、.info/connected を false にする。
 // - client.readLog に、その端末が読んだ／購読したパスを記録する（他人の手札を読まないことの確認用）。
-// 権限（ルール）は、ルームの枠（roomSlots）とルームの作成・削除にかかわる部分だけをまねる（checkWrite / checkRead）。
+// 権限（ルール）は、ルームの枠（roomSlots）とルームの作成・削除（ホスト不在の60秒後の削除を含む）にかかわる部分だけをまねる（checkWrite / checkRead）。
 // それ以外のルールは判定しない。ルール全体の確認は Firebase 側（tests/rest-rules-check.mjs など）で行う。
 
 const isSv = v => v && typeof v === 'object' && v['.sv'] === 'timestamp';
@@ -15,6 +15,8 @@ const clone = v => (v === undefined ? null : JSON.parse(JSON.stringify(v)));
 
 /** 枠の期限（database.rules.json の 14400000 = 4時間） */
 export const SLOT_TTL_MS = 4 * 60 * 60 * 1000;
+/** ホスト不在でルームを削除できるまでの時間（database.rules.json の 60000 = 60秒） */
+export const HOST_ABSENT_MS = 60 * 1000;
 const CODE_RE = /^[1-9]\d{3}$/;
 
 function denied(path) {
@@ -116,9 +118,14 @@ export function createFakeServer({ rules = true } = {}) {
     const isHost = room?.meta?.hostUid === uid;
     if (ss.length === 2) {
       if (isHost) return;
-      // ホスト以外は「削除だけ・枠がもう別のルームを指している」ときだけ
+      // ホスト以外は「削除だけ」で、次のどちらかのときだけ
+      //  ・枠がもう別のルームを指している
+      //  ・書く人がメンバーで、ホストが connected:false かつ disconnectedAt から60秒以上たっている
       const slot = room?.meta?.slot;
       if (value == null && typeof slot === 'string' && readAt(`roomSlots/${slot}/code`) !== code) return;
+      const hm = room?.members?.[room?.meta?.hostUid];
+      if (value == null && room?.members?.[uid] && hm && hm.connected === false
+        && typeof hm.disconnectedAt === 'number' && ts - hm.disconnectedAt >= HOST_ABSENT_MS) return;
       throw denied(path);
     }
     if (ss[2] === 'meta' && !isHost) {
@@ -165,6 +172,8 @@ export function createFakeServer({ rules = true } = {}) {
   }
 
   server.read = readAt;
+  /** テスト用：サーバの時計を ms 進める */
+  server.advance = ms => { server.clock += ms; };
   /** テストからデータを直接置く */
   server.put = (path, value) => apply([[path, value]]);
 

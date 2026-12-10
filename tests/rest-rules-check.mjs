@@ -11,6 +11,7 @@
 //   - 匿名のテストユーザーを3人作る（A＝ホスト、B＝参加者、C＝ルーム外の人）。ユーザーはそのまま残る
 //     （消したいときは Firebase コンソール →Authentication→ユーザー から消す）。
 //   - Firebase の REST API で、許可されるはずの操作・拒否されるはずの操作を順に試し、OK／NG を一覧で出す。
+//   - 「9 打ち切りとホスト不在」では、ホスト不在 60 秒を確かめるため、途中で 61 秒待つ（全体で 1 分ほど余分にかかる）。
 //   - 最後に、作ったルームと枠をすべて消す。
 //   - npm test では動かさない（実際の Firebase に書き込むため）。
 import { pathToFileURL, fileURLToPath } from 'node:url';
@@ -80,6 +81,7 @@ function expect(label, shouldAllow, res) {
   return res;
 }
 
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 const randCode = () => String(1000 + Math.floor(Math.random() * 9000));
 
 // ---- 本体 ----
@@ -194,6 +196,45 @@ try {
   expect('ホストが自分の枠のコードを書き直す', true, await put(A, `roomSlots/${slotA}`, { code: code3, hostUid: A.uid, at: SV }));
   expect('枠が別を指したルームを C が上書きする（削除以外）', false, await put(C, `rooms/${code}/meta/status`, 'finished'));
   expect('枠が別を指したルームを C が消す（削除だけは許可）', true, await del(C, `rooms/${code}`));
+
+  // 9. ゲームの打ち切り（ホストだけ）とホスト不在の救済（切断から60秒たったあと、メンバーが削除できる）
+  //    新しいルームを作り直して確かめる（途中で61秒待つ）。「ちょうど60秒」は実際の通信では測れないので、シミュレータ（npm test）で確かめている
+  section = '9 打ち切りとホスト不在';
+  const code4 = String(Number(code3) > 9000 ? Number(code3) - 7 : Number(code3) + 7);
+  const settings4 = { maxPlayers: 3, deckSize: 27, hint: 'none', zeroCut: true, revolution: true };
+  const meta4 = { hostUid: A.uid, settings: settings4, status: 'waiting', createdAt: SV, gameNo: 0, slot: slotA };
+  const r4 = await put(A, `roomSlots/${slotA}`, { code: code4, hostUid: A.uid, at: SV });
+  if (!r4.ok || !(await put(A, `rooms/${code4}/meta`, meta4)).ok) throw new Error('9 用のルームを作れませんでした');
+  cleanup.push([A, `rooms/${code4}`]);
+  await put(A, `rooms/${code4}/seats/s0`, A.uid);
+  await put(A, `rooms/${code4}/members/${A.uid}`, { name: 'A', seat: 's0', connected: true, joinedAt: SV });
+  await put(B, `rooms/${code4}/seats/s1`, B.uid);
+  await put(B, `rooms/${code4}/members/${B.uid}`, { name: 'B', seat: 's1', connected: true, joinedAt: SV });
+  await patch(A, `rooms/${code4}`, { 'meta/status': 'playing', 'meta/gameNo': 1, pub: '{}', hostState: '{}', [`hands/${A.uid}`]: '[]', [`hands/${B.uid}`]: '[]' });
+  expect('参加者(B)が status を waiting に戻す', false, await put(B, `rooms/${code4}/meta/status`, 'waiting'));
+  expect('メンバーでない人(C)が status を waiting に戻す', false, await put(C, `rooms/${code4}/meta/status`, 'waiting'));
+  expect('ホスト(A)がゲームを打ち切る（net.js の endGame と同じ書き方）', true,
+    await patch(A, `rooms/${code4}`, { 'meta/status': 'waiting', pub: null, hostState: null, hands: null, actions: null }));
+  expect('打ち切り後も members・席は残っている', true, await get(B, `rooms/${code4}/members/${B.uid}/name`));
+  expect('待機室に戻ったあと、新しい人(C)が空席 s2 を取れる', true, await put(C, `rooms/${code4}/seats/s2`, C.uid));
+  expect('C の席を戻す（後始末）', true, await del(C, `rooms/${code4}/seats/s2`));
+  await patch(A, `rooms/${code4}`, { 'meta/status': 'playing' });
+  expect('ホストの disconnectedAt に過去の時刻を書く（A）', false, await put(A, `rooms/${code4}/members/${A.uid}/disconnectedAt`, 1));
+  expect('ホストの disconnectedAt を参加者(B)が書く', false, await put(B, `rooms/${code4}/members/${A.uid}/disconnectedAt`, SV));
+  expect('ホストの disconnectedAt を数以外にする（A）', false, await put(A, `rooms/${code4}/members/${A.uid}/disconnectedAt`, 'いま'));
+  expect('ホスト(A)が connected:false と disconnectedAt（サーバ時刻）を書く（切断の再現）', true,
+    await patch(A, `rooms/${code4}/members/${A.uid}`, { connected: false, disconnectedAt: SV }));
+  expect('切断の直後に参加者(B)がルームを消す（60秒未満）', false, await del(B, `rooms/${code4}`));
+  expect('切断の直後にルーム外の人(C)がルームを消す', false, await del(C, `rooms/${code4}`));
+  console.log('（ホスト不在が60秒たつまで 61 秒待ちます）');
+  await sleep(61000);
+  expect('60秒後でも、ルーム外の人(C)はルームを消せない', false, await del(C, `rooms/${code4}`));
+  expect('ホスト(A)が connected:true に戻す（disconnectedAt は残したまま）', true, await patch(A, `rooms/${code4}/members/${A.uid}`, { connected: true }));
+  expect('ホストが connected:true のときは、60秒後でも参加者(B)は消せない', false, await del(B, `rooms/${code4}`));
+  expect('ホスト(A)が connected:false に戻す（切断）', true, await patch(A, `rooms/${code4}/members/${A.uid}`, { connected: false }));
+  expect('ホスト不在が60秒以上でも、参加者(B)は削除以外（pub の書き換え）はできない', false, await put(B, `rooms/${code4}/pub`, '{"x":1}'));
+  expect('ホスト不在が60秒以上：参加者(B)がルームを消す', true, await del(B, `rooms/${code4}`));
+  expect('参加者(B)は枠（ホストのもの）を消せない', false, await del(B, `roomSlots/${slotA}`));
 } catch (e) {
   console.log('');
   console.log(`途中で止まりました: ${e.message}`);

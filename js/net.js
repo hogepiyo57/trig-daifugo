@@ -12,7 +12,8 @@
 // データ構造（rooms/{code}/…）
 //   meta            { hostUid, settings, status:'waiting'|'playing'|'finished', createdAt, gameNo, slot:'0'〜'9' }
 //   seats/s0〜s4    席を確保した人の uid（定員はこの席の数で決まる）
-//   members/{uid}   { name, seat:'s0'〜's4', connected, joinedAt }
+//   members/{uid}   { name, seat:'s0'〜's4', connected, joinedAt, disconnectedAt? }
+//                   disconnectedAt：接続が切れた時刻（サーバ時刻）。つながっている間は無い。ホストの分は「ホスト不在の救済」に使う
 //   pub             publicState() の JSON 文字列（ホストだけが書く）
 //   hands/{uid}     本人の手札（カードIDの配列）の JSON 文字列（本人だけが読む・ホストだけが書く）
 //   hostState       ゲームの全状態の JSON 文字列（ホストだけが読み書き）
@@ -34,6 +35,9 @@ export const CODE_RE = /^[1-9]\d{3}$/;
 export const SLOT_COUNT = 10;
 export const ROOMS_FULL_MESSAGE = 'いま使えるルームがいっぱいです。しばらくしてからもう一度試してください';
 export const ROOM_CLOSED_MESSAGE = 'ホストがルームを閉じました';
+export const ROOM_DELETED_MESSAGE = 'ルームを削除しました';
+/** ホストの接続が切れてから、ほかの参加者がルームを削除できるようになるまでの時間（database.rules.json の 60000 と同じ） */
+export const HOST_ABSENT_MS = 60000;
 const slotPath = n => `roomSlots/${n}`;
 const ACTION_TYPES = ['play', 'pass', 'challenge'];
 
@@ -77,7 +81,10 @@ export function toGameAction(a) {
 export function memberList(members) {
   return Object.entries(members || {})
     .filter(([, m]) => m && typeof m === 'object' && typeof m.name === 'string')
-    .map(([id, m]) => ({ id, name: m.name, seat: seatNo(m.seat), connected: m.connected !== false }))
+    .map(([id, m]) => ({
+      id, name: m.name, seat: seatNo(m.seat), connected: m.connected !== false,
+      ...(typeof m.disconnectedAt === 'number' ? { disconnectedAt: m.disconnectedAt } : {}),
+    }))
     .sort((a, b) => a.seat - b.seat);
 }
 
@@ -93,8 +100,9 @@ function defaultStorage() {
  * @param {() => number} [opt.slotRandom]  枠を試す順番を決める乱数
  * @param {() => number} [opt.rng]  シャッフルの乱数（createGame に渡す）
  * @param {number} [opt.actionTimeoutMs]  ホストの応答を待つ時間
+ * @param {() => number} [opt.now]  いまの時刻（ms）。ホスト不在の判定に使う（既定は Date.now。サーバとのずれは自動で足す）
  */
-export function createNet({ backend, storage = defaultStorage(), random = Math.random, slotRandom = Math.random, rng = Math.random, actionTimeoutMs = 10000 } = {}) {
+export function createNet({ backend, storage = defaultStorage(), random = Math.random, slotRandom = Math.random, rng = Math.random, actionTimeoutMs = 10000, now = Date.now } = {}) {
   let fb = null;
   let me = null;
   let code = null;
@@ -104,6 +112,9 @@ export function createNet({ backend, storage = defaultStorage(), random = Math.r
   let handIds = null;
   let roomUnsubs = [];
   let connUnsub = null;
+  let offsetUnsub = null;
+  let serverOffset = 0;          // サーバ時刻とこの端末の時計のずれ（ms）。.info/serverTimeOffset
+  let closingMessage = null;     // 自分でルームを削除しているとき、meta が消えたあとに出すお知らせ
   let host = null;              // ホスト端末だけ：進行役の状態
   const pending = new Map();    // 送った操作の返事待ち key → { resolve, timer }
   const listeners = new Set();
@@ -148,6 +159,7 @@ export function createNet({ backend, storage = defaultStorage(), random = Math.r
     fb = b;
     me = b.uid;
     conn.ready = true;
+    offsetUnsub = fb.onValue('.info/serverTimeOffset', v => { serverOffset = Number(v) || 0; }, () => {});
     connUnsub = fb.onConnected(c => {
       conn.online = !!c;
       if (c && code && members?.[me]) markConnected(code);
@@ -185,11 +197,29 @@ export function createNet({ backend, storage = defaultStorage(), random = Math.r
   }
 
   async function markConnected(c) {
-    const p = `${base(c)}/members/${me}/connected`;
+    const p = `${base(c)}/members/${me}`;
     try {
-      await fb.onDisconnectSet(p, false);
-      await fb.set(p, true);
+      // 切れたらサーバが connected:false と disconnectedAt（切れた時刻）を書く。つながっている間は disconnectedAt を消す
+      await fb.onDisconnectSet(`${p}/connected`, false);
+      await fb.onDisconnectSet(`${p}/disconnectedAt`, fb.serverTimestamp());
+      await fb.update(p, { connected: true, disconnectedAt: null });
     } catch (e) { onListenError(e); }
+  }
+
+  /** サーバ時刻でのいま（ms） */
+  const serverNow = () => now() + serverOffset;
+
+  /**
+   * ホスト不在の状態（ホスト以外の端末だけ意味がある）
+   * gone：ホストの接続が切れている／since：切れた時刻（不明なら null）／canDelete：60秒たって、ルームを削除できる
+   */
+  function hostStatus() {
+    const none = { gone: false, since: null, canDelete: false };
+    if (!code || !meta || meta.hostUid === me) return none;
+    const h = members?.[meta.hostUid];
+    if (!h || h.connected !== false) return none;
+    const since = typeof h.disconnectedAt === 'number' ? h.disconnectedAt : null;
+    return { gone: true, since, canDelete: since !== null && serverNow() - since >= HOST_ABSENT_MS };
   }
 
   // ---- ルームの購読 ----
@@ -200,7 +230,7 @@ export function createNet({ backend, storage = defaultStorage(), random = Math.r
     const b = base(c);
     roomUnsubs.push(fb.onValue(`${b}/meta`, v => {
       if (code !== c) return;
-      if (v == null) { closeRoom(ROOM_CLOSED_MESSAGE); return; }
+      if (v == null) { closeRoom(closingMessage ?? ROOM_CLOSED_MESSAGE); return; }
       meta = v;
       if (v.hostUid === me && !host) startHost(c);
       emit();
@@ -235,6 +265,7 @@ export function createNet({ backend, storage = defaultStorage(), random = Math.r
     for (const [, p] of pending) { clearTimeout(p.timer); p.resolve(ng('ルームから出ました')); }
     pending.clear();
     code = null; meta = null; members = null; pub = null; handIds = null;
+    closingMessage = null;
   }
 
   function closeRoom(message) {
@@ -355,6 +386,21 @@ export function createNet({ backend, storage = defaultStorage(), random = Math.r
       pub: pubJson(g, h.gameNo),
       hands,
       actions: null,   // 前のゲームに向けた操作は捨てる（出しIDが新しいゲームと重ならないように）
+    });
+    return ok();
+  }
+
+  /** ゲームを打ち切って待機室に戻す。ルーム・席・members は残し、進行中のデータは消す */
+  async function stopGame(h) {
+    h.game = null;
+    h.lastHands = {};
+    h.done.clear();
+    await fb.update(base(h.code), {
+      'meta/status': 'waiting',
+      pub: null,          // 前のゲームの公開カードなどを次のゲームに持ち越さない
+      hands: null,
+      hostState: null,
+      actions: null,      // 届いていた操作も捨てる（あとで来た操作は「ゲームが始まっていません」になる）
     });
     return ok();
   }
@@ -521,6 +567,7 @@ export function createNet({ backend, storage = defaultStorage(), random = Math.r
       const b = base(c);
       try {
         await fb.onDisconnectCancel(`${b}/members/${me}/connected`);
+        await fb.onDisconnectCancel(`${b}/members/${me}/disconnectedAt`);
         if (isHost) {
           // ホストが出たらルームを削除し、枠も空ける（ホスト交代はしない）。
           // ほかの端末は meta が消えたのを見て「ホストがルームを閉じました」と出す
@@ -560,6 +607,44 @@ export function createNet({ backend, storage = defaultStorage(), random = Math.r
       return schedule(h, () => newGame(h)).catch(err => ng(`開始できませんでした（${errText(err)}）`));
     },
 
+    /** （ホストだけ）ゲームを途中で打ち切り、全員を待機室に戻す。ルームは残る */
+    async endGame() {
+      const e = await whenReady(); if (e) return e;
+      if (!code || !meta) return ng('ルームがありません');
+      if (meta.hostUid !== me || !host) return ng('ゲームを終了できるのはホストだけです');
+      if (meta.status !== 'playing') return ng('ゲーム中ではありません');
+      const h = host;
+      return schedule(h, () => stopGame(h)).catch(err => ng(`ゲームを終了できませんでした（${errText(err)}）`));
+    },
+
+    /** ホスト不在の状態（{ gone, since, canDelete }）。画面が定期的に呼ぶ */
+    hostStatus,
+
+    /** （ホスト以外）ホストが60秒以上いないルームを削除して、自分はトップに戻る */
+    async closeAbandoned() {
+      const e = await whenReady(); if (e) return e;
+      if (!code || !meta) return ng('ルームがありません');
+      const st = hostStatus();
+      if (!st.gone) return ng('ホストはつながっています');
+      if (!st.canDelete) return ng('ホストが戻るのを、もう少し待ってください');
+      const c = code;
+      const slot = meta.slot;
+      closingMessage = ROOM_DELETED_MESSAGE;
+      try {
+        await fb.onDisconnectCancel(`${base(c)}/members/${me}/connected`).catch(() => {});
+        await fb.onDisconnectCancel(`${base(c)}/members/${me}/disconnectedAt`).catch(() => {});
+        await fb.remove(base(c));
+      } catch (err) {
+        closingMessage = null;
+        if (code === c) markConnected(c);   // 消せなかったので、切断時の予約をやり直す
+        return ng(`ルームを削除できませんでした（${errText(err)}）`);
+      }
+      // 枠はホストしか消せないので、拒否されてもよい（枠は4時間で期限切れになる）
+      if (typeof slot === 'string' && /^[0-9]$/.test(slot)) await fb.remove(slotPath(slot)).catch(() => {});
+      if (code === c) closeRoom(ROOM_DELETED_MESSAGE);
+      return ok();
+    },
+
     async play(cardIds) { return send('play', { cardIds: Array.isArray(cardIds) ? cardIds.slice() : [] }); },
     async pass() { return send('pass'); },
     async challenge(playId) { return send('challenge', { playId }); },
@@ -572,6 +657,7 @@ export function createNet({ backend, storage = defaultStorage(), random = Math.r
       for (const [, p] of pending) { clearTimeout(p.timer); p.resolve(ng('終了しました')); }
       pending.clear();
       connUnsub?.();
+      offsetUnsub?.();
       listeners.clear();
     },
   };

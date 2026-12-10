@@ -15,14 +15,14 @@
     },
     "rooms": {
       "$code": {
-        ".write": "auth != null && (data.child('meta/hostUid').val() === auth.uid || (!newData.exists() && data.child('meta/slot').isString() && root.child('roomSlots').child(data.child('meta/slot').val()).child('code').val() !== $code))",
+        ".write": "auth != null && (data.child('meta/hostUid').val() === auth.uid || (!newData.exists() && data.child('meta/slot').isString() && root.child('roomSlots').child(data.child('meta/slot').val()).child('code').val() !== $code) || (!newData.exists() && data.child('members').child(auth.uid).exists() && data.child('members').child(data.child('meta/hostUid').val()).child('connected').val() === false && data.child('members').child(data.child('meta/hostUid').val()).child('disconnectedAt').isNumber() && now - data.child('members').child(data.child('meta/hostUid').val()).child('disconnectedAt').val() >= 60000))",
         ".validate": "$code.matches(/^[1-9][0-9][0-9][0-9]$/)",
         "meta": {
           ".read": "auth != null",
           ".write": "auth != null && !data.parent().exists() && newData.child('hostUid').val() === auth.uid && newData.child('slot').isString() && root.child('roomSlots').child(newData.child('slot').val()).child('code').val() === $code && root.child('roomSlots').child(newData.child('slot').val()).child('hostUid').val() === auth.uid",
           ".validate": "newData.hasChildren(['hostUid', 'settings', 'status', 'createdAt', 'slot']) && ((!data.exists() && newData.child('hostUid').val() === auth.uid) || (data.exists() && newData.child('hostUid').val() === data.child('hostUid').val() && newData.child('slot').val() === data.child('slot').val()))",
           "hostUid": { ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 128" },
-          "status": { ".validate": "newData.isString() && newData.val().matches(/^(waiting|playing|finished)$/)" },
+          "status": { ".validate": "newData.isString() && newData.val().matches(/^(waiting|playing|finished)$/) && (newData.val() !== 'waiting' || !data.exists() || data.val() === 'waiting' || root.child('rooms').child($code).child('meta/hostUid').val() === auth.uid)" },
           "createdAt": { ".validate": "newData.isNumber() && newData.val() === now" },
           "gameNo": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 100000" },
           "slot": { ".validate": "newData.isString() && newData.val().matches(/^[0-9]$/)" },
@@ -53,6 +53,7 @@
             "seat": { ".validate": "newData.isString() && newData.val().matches(/^s[0-4]$/)" },
             "connected": { ".validate": "newData.isBoolean()" },
             "joinedAt": { ".validate": "newData.isNumber() && newData.val() <= now" },
+            "disconnectedAt": { ".validate": "newData.isNumber() && newData.val() === now" },
             "$other": { ".validate": false }
           }
         },
