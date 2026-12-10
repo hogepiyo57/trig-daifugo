@@ -55,6 +55,7 @@ const ui = {
   confirmClose: false,       // ホストの「退室」：ルームを閉じるかの確認を表示中
   confirmEnd: false,         // ホストの「ゲームを終了する」：確認を表示中（対戦画面）
   confirmAbandon: false,     // ホスト不在：「ルームを削除する」確認を表示中
+  confirmGoneLeave: false,   // ホスト不在：「自分だけ退室する」確認を表示中
   joinCode: [],              // 参加画面の4つの箱に入れておく数字（QR のリンクの ?room= など）
   focusJoinName: false,      // 参加画面を描いたら、ニックネーム欄にフォーカスを当てる
 };
@@ -454,6 +455,18 @@ function confirmEndHtml() {
   </div></div>`;
 }
 
+/** ホスト不在：待たずに自分だけ退室するかの確認（ルームは削除しない） */
+function confirmGoneLeaveHtml() {
+  return `<div class="overlay"><div class="dialog">
+    <h2 style="margin:0">退室しますか？</h2>
+    <p style="margin:0;font-weight:700">ホストの接続が切れています。あなただけが退室します。ルームは残るので、同じコードで入り直せば戻れます。</p>
+    <div class="row-btns">
+      <button class="btn" data-act="gone-leave-cancel">やめる</button>
+      <button class="btn primary" data-act="gone-leave-ok">退室する</button>
+    </div>
+  </div></div>`;
+}
+
 /** ホスト不在：ルームを削除して全員トップに戻すかの確認 */
 function confirmAbandonHtml() {
   return `<div class="overlay"><div class="dialog">
@@ -476,7 +489,7 @@ function hostState() {
 function hostBarHtml() {
   const st = hostState();
   if (!st.gone) return '';
-  return `<div class="host-gone-bar" role="status"><span>ホストの接続が切れています。戻るのを待っています</span>${st.canDelete ? '<button class="btn small" data-act="abandon">ゲームを終了する</button>' : ''}</div>`;
+  return `<div class="host-gone-bar" role="status"><span>ホストの接続が切れています。戻るのを待っています</span><button class="btn small" data-act="gone-leave">退室</button>${st.canDelete ? '<button class="btn small" data-act="abandon">ゲームを終了する</button>' : ''}</div>`;
 }
 
 function coverHtml(pid) {
@@ -497,10 +510,11 @@ function render() {
   hostKey = hostKeyOf(host);
   app.innerHTML = html + hostBarHtml();
   if (scr !== 'game') ui.confirmEnd = false;
-  if (!host.gone) ui.confirmAbandon = false;
+  if (!host.gone) { ui.confirmAbandon = false; ui.confirmGoneLeave = false; }
   let ov = '';
   if (ui.confirmClose && (scr === 'wait' || scr === 'result')) ov = confirmCloseHtml();
   else if (ui.confirmEnd) ov = confirmEndHtml();
+  else if (ui.confirmGoneLeave) ov = confirmGoneLeaveHtml();
   else if (ui.confirmAbandon) ov = confirmAbandonHtml();
   else if (ui.cover) ov = coverHtml(ui.cover);
   else if (ui.judge && (scr === 'game' || scr === 'result')) ov = judgeHtml(ui.judge);
@@ -676,6 +690,9 @@ document.addEventListener('click', async e => {
       await call(net.endGame());
       render();
       break;
+    case 'gone-leave': ui.confirmGoneLeave = true; render(); break;
+    case 'gone-leave-cancel': ui.confirmGoneLeave = false; render(); break;
+    case 'gone-leave-ok': ui.confirmGoneLeave = false; ui.screen = 'top'; ui.judge = null; await call(net.leave()); break;
     case 'abandon': ui.confirmAbandon = true; render(); break;
     case 'abandon-cancel': ui.confirmAbandon = false; render(); break;
     case 'abandon-ok': ui.confirmAbandon = false; ui.screen = 'top'; ui.judge = null; await call(net.closeAbandoned()); break;
