@@ -357,9 +357,3 @@ body:has(.host-gone-bar) .lobby { padding-top: calc(4vh + 48px); }
 body:has(.host-gone-bar) .game { padding-top: 50px; }
 body:has(.host-gone-bar) .game .devbar { top: 54px; }
 
-/* 手札の「整列」ボタン：二次ボタン。me-line の右側に置き、「ゲームを終了する」の左に並ぶ */
-.me-line .sort-hand {
-  margin-left: auto; min-height: 30px; padding: 0 .8em; font-size: .8rem;
-  border-width: 2px; border-bottom-width: 3px; background: var(--cream);
-}
-.me-line .sort-hand + .end-game { margin-left: 0; }

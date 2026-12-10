@@ -22,15 +22,15 @@ test('reconcileOrder：出したカードは外し、戻ったカードは右端
   const order = ['s1-cos60', 's1-sin30', 's1-tan45', 'J1'];
   // 出した（s1-sin30 が消えた）
   assert.deepEqual(reconcileOrder(order, ['s1-cos60', 's1-tan45', 'J1']),['s1-cos60', 's1-tan45', 'J1']);
-  // チャレンジ成功で戻った（標準の並びでは先頭でも右端に入る）
+  // チャレンジ成功で戻った（配られた順では先頭でも右端に入る）
   assert.deepEqual(reconcileOrder(['s1-cos60', 's1-tan45', 'J1'], ['s1-sin30', 's1-cos60', 's1-tan45', 'J1']), ['s1-cos60', 's1-tan45', 'J1', 's1-sin30']);
-  // 2枚戻ったときは標準の並びの順で右端へ
+  // 2枚戻ったときは配られた順で右端へ
   assert.deepEqual(reconcileOrder(['s1-tan45'], ['s1-sin30', 's1-cos60', 's1-tan45']), ['s1-tan45', 's1-sin30', 's1-cos60']);
   // 変化なし
   assert.deepEqual(reconcileOrder(order, [...order].reverse()), order);
 });
 
-test('reconcileOrder：並びが無ければ標準の並び。重複・不正な入力にも耐える', () => {
+test('reconcileOrder：並びが無ければ配られた順。重複・不正な入力にも耐える', () => {
   assert.deepEqual(reconcileOrder(undefined, ['x', 'y']), ['x', 'y']);
   assert.deepEqual(reconcileOrder(null, []), []);
   assert.deepEqual(reconcileOrder(['y', 'y', 'q', 'x'], ['x', 'y']), ['y', 'x'], '重複と手札にないものを除く');
@@ -44,7 +44,7 @@ test('reconcileOrder：2セット目の同じ札は別のID（s1 と s2）とし
   assert.deepEqual(reconcileOrder(order, hand.filter(i => i !== 's1-sin30')), ['s2-sin30', 's1-cos60', 's2-cos60']);
 });
 
-test('新しいゲーム：並びを捨てて（undefined から）合わせ直すと標準の並びになる', () => {
+test('新しいゲーム：並びを捨てて（undefined から）合わせ直すと配られた順になる', () => {
   const std = ['s1-sin0', 's1-sin30', 's1-cos0', 'J1'];
   const playing = moveCard(std, 3, 0);
   assert.notDeepEqual(playing, std);
@@ -59,7 +59,7 @@ test('applyOrder：並びの順にカードを返す。並びにないカード�
   assert.deepEqual(applyOrder(cards, ['z', 'b']).map(c => c.id), ['b', 'a', 'c']);
 });
 
-test('整列：手札の標準の並び（handOf の順）のIDをそのまま並びにすれば戻る', () => {
+test('配られた順のIDをそのまま並びにすれば、配られた順のままになる', () => {
   const std = ['s1-sin0', 's1-cos60', 'J1'];
   const mine = moveCard(std, 2, 0);
   const cards = std.map(id => ({ id }));

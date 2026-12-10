@@ -193,7 +193,7 @@ test('人間の反則に、CPU がチャレンジを返す（70% の内側）。
   assert.equal(e.queue.length, 0, '人間の手番では、CPU のタイマーは動かない');
   // 値のちがう2枚を出す（反則）
   const hand = e.view.hand;
-  const a = hand[0], b = hand.find(c => !c.joker && c.rank !== a.rank);
+  const a = hand.find(c => !c.joker), b = hand.find(c => !c.joker && c.rank !== a.rank);   // 手札は配られた順（ジョーカーが先頭のこともある）
   e.state.forced = 0;    // 抽選：70% の内側
   assert.equal((await e.net.play([a.id, b.id])).ok, true);
   e.state.forced = null;
@@ -213,12 +213,12 @@ test('人間の反則でも、70% の外側ならチャレンジされず、CPU 
   const e = env({ seed: 4, net: { firstSeat: 0 } });
   await e.net.start({ name: 'あ', opponents: 2, foul: 'none' });
   const hand = e.view.hand;
-  const a = hand[0], b = hand.find(c => !c.joker && c.rank !== a.rank);
+  const a = hand.find(c => !c.joker), b = hand.find(c => !c.joker && c.rank !== a.rank);   // 手札は配られた順（ジョーカーが先頭のこともある）
   e.state.forced = 0.9;
   await e.net.play([a.id, b.id]);
   e.pump();
   assert.equal(e.view.pub.event, null, 'チャレンジされていない');
-  assert.equal(e.view.pub.lastPlay.by, 'c1', 'CPU が普通に出した（またはパスした）');
+  assert.notEqual(e.view.pub.turn, 'c1', 'CPU の手番が済んだ（出したか、出せずにパスした）');
 });
 
 test('人間の反則でない出しには、CPU はチャレンジしない', async () => {

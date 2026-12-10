@@ -1,7 +1,7 @@
 // 三角比大富豪 — 進行役（通信方式を知らない純粋なロジック）
 // 状態 state と操作 action を受け取り、新しい状態を返す。
 // 状態はカードIDだけで持つ（そのまま JSON / Firebase に置ける形）。
-import { makeDeck, shuffle, deal, cardFromId, sortHand, cardLabel } from './cards.js';
+import { makeDeck, shuffle, deal, cardFromId, cardLabel } from './cards.js';
 import { evaluatePlay, judgePlay, MAX_PLAY } from './rules.js';
 
 export const TITLES = {
@@ -329,9 +329,9 @@ export function publicState(s) {
   };
 }
 
-/** 本人の手札（カードオブジェクト。強さ順） */
+/** 本人の手札（カードオブジェクト）。配られた順（ランダム）のまま返す。大小を考えながら自分で並べ直すのも学習のうちなので、強さ順には並べない */
 export function handOf(s, pid) {
-  return sortHand((s.hands[pid] || []).map(cardFromId), s.revolution);
+  return (s.hands[pid] || []).map(cardFromId);
 }
 
 /** pub（公開状態）で pid がチャレンジを押せるか */

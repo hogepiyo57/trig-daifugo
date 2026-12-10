@@ -1,14 +1,14 @@
 // 三角比大富豪 — 手札の並び替え（DOM にも通信にも触れない純粋関数）
 // 並びは「カードIDの配列」として画面（ui.js）のメモリ上にだけ持つ。他の人には見えない。
-// 標準の並び（sin → cos → tan の順・角度の小さい順・ジョーカーは最後）は game.js の handOf が決める。
-// ここでは、その標準の並びに対して、自分で並べ替えた順番を保つ。
+// 最初の並びは、配られた順（ランダム。game.js の handOf は並べ替えない）。
+// ここでは、その並びに対して、自分で並べ替えた順番を保つ。
 
 /**
  * 手札が変わったときに、メモしてある並びを新しい手札に合わせる。
  *  - 手札から消えたカードは外す（重複も取り除く）
- *  - 手札に増えたカードは、右端に足す（handIds の並び＝標準の並びの順）
+ *  - 手札に増えたカードは、右端に足す（handIds の並び＝配られた順）
  * @param {string[]|undefined} order  メモしてある並び
- * @param {string[]} handIds  いまの手札のカードID（標準の並び）
+ * @param {string[]} handIds  いまの手札のカードID（配られた順）
  */
 export function reconcileOrder(order, handIds) {
   const inHand = new Set(handIds);

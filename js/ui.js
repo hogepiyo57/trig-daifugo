@@ -401,7 +401,7 @@ function gameHtml() {
     fieldInner += `<div class="need">${esc(requirementText(pub.field, pub.revolution))}</div>`;
   }
 
-  const hand = applyOrder(V.hand, ui.handOrders.get(me));   // 自分で並べ替えた順（無ければ標準の並び）
+  const hand = applyOrder(V.hand, ui.handOrders.get(me));   // 自分で並べ替えた順（無ければ配られた順）
   const myRevealed = new Set(arr(revealed[me]));
   const handHtml = hand.map(c => cardHtml(c, { selectable: true, selected: ui.selected.has(c.id), revealed: myRevealed.has(c.id), showValue: st.hint === 'value' })).join('');
   const n = ui.selected.size;
@@ -429,7 +429,6 @@ function gameHtml() {
       <span>${meDone ? `上がり（${num(finished.indexOf(me) + 1)}位）` : `残り ${num(hand.length)}枚`}</span>
       <span class="pub-count ${myRevealed.size ? '' : 'zero'}">公開 ${num(myRevealed.size)}</span>
       ${skip[me] ? '<span>次の手番は1回休み</span>' : ''}
-      ${hand.length > 1 ? '<button class="btn small sort-hand" data-act="sort-hand">整列</button>' : ''}
       ${V.room && V.room.hostId === me ? `<button class="btn small end-game" data-act="end-game">${endLabel()}</button>` : ''}
     </div>
     <div class="hand-row">
@@ -654,7 +653,7 @@ function onView(v) {
   const hadRoom = !!V?.room;
   const prevPub = V?.pub;
   V = v;
-  // 手札の並び：新しいゲーム（前が進行中でなかった／ゲーム番号が変わった）なら標準の並びに戻す。
+  // 手札の並び：新しいゲーム（前が進行中でなかった／ゲーム番号が変わった）なら配られた順に戻す。
   // 同じゲームの中では、消えたカードを外し、増えたカード（チャレンジで戻ったもの）を右端に入れる
   const newGame = !prevPub || prevPub.phase === 'finished'
     || (v.room?.gameNo !== undefined && ui.gameNo !== null && v.room.gameNo !== ui.gameNo);
@@ -826,7 +825,6 @@ document.addEventListener('click', async e => {
       if (lp) await call(net.challenge(lp.playId));
       break;
     }
-    case 'sort-hand': if (V?.me) { ui.handOrders.set(V.me, V.hand.map(c => c.id)); render(); } break;
     case 'bubble': ui.bubble = ui.bubble === el.dataset.id ? null : el.dataset.id; render(); break;
     case 'judge-close': ui.seenEventSeq = ui.judge?.seq ?? ui.seenEventSeq; ui.judge = null; render(); break;
     case 'cover-open': ui.cover = null; render(); break;
