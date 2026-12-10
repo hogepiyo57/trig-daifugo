@@ -226,7 +226,7 @@ button { font: inherit; color: inherit; }
 .me-line .need { color: var(--joker); }
 
 .hand-row { display: flex; align-items: flex-end; gap: 12px; }
-.hand { flex: 1 1 0; display: flex; gap: 6px; align-items: flex-end; padding-top: 22px; min-width: 0; }
+.hand { flex: 1 1 0; display: flex; gap: 6px; align-items: flex-end; padding-top: 22px; min-width: 0; touch-action: none; }
 .hand.overlap .card + .card { margin-left: var(--overlap); }
 .hand-btns { display: flex; flex-direction: column; gap: 8px; width: 170px; flex: 0 0 auto; }
 .hand-btns .btn { width: 100%; }
@@ -238,7 +238,7 @@ button { font: inherit; color: inherit; }
   border: 2.5px solid var(--navy); border-radius: calc(var(--cw) * .16);
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   padding: 0 3px; cursor: pointer; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
-  transition: transform .12s;
+  transition: transform .12s, translate .15s, scale .12s;
 }
 .card.sin { background: var(--sin); }
 .card.cos { background: var(--cos); }
@@ -312,6 +312,10 @@ button { font: inherit; color: inherit; }
 .fouls .why { color: #C92A2A; font-weight: 800; }
 .hand.overlap { gap: 0; }
 .card { touch-action: manipulation; }
+.hand .card { touch-action: none; }
+/* 手札の並べ替え：つかんだカードは指に追従（大きく・影つき・手前）。ほかのカードは translate で横にずれる */
+.hand.sorting { cursor: grabbing; }
+.hand .card.dragging { z-index: 30; transition: none; filter: drop-shadow(0 8px 5px rgba(0, 0, 0, .35)); cursor: grabbing; }
 .game .devbar { padding: 2px 6px; font-size: .72rem; }
 .game .devbar .btn.small { min-height: 26px; padding: 0 .6em; font-size: .75rem; border-width: 2px; border-bottom-width: 3px; }
 
@@ -352,3 +356,10 @@ body:has(.devbar) .mode-badge { display: none; }
 body:has(.host-gone-bar) .lobby { padding-top: calc(4vh + 48px); }
 body:has(.host-gone-bar) .game { padding-top: 50px; }
 body:has(.host-gone-bar) .game .devbar { top: 54px; }
+
+/* 手札の「整列」ボタン：二次ボタン。me-line の右側に置き、「ゲームを終了する」の左に並ぶ */
+.me-line .sort-hand {
+  margin-left: auto; min-height: 30px; padding: 0 .8em; font-size: .8rem;
+  border-width: 2px; border-bottom-width: 3px; background: var(--cream);
+}
+.me-line .sort-hand + .end-game { margin-left: 0; }

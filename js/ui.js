@@ -12,6 +12,7 @@ import { canChallenge, recommendedDeck, normalizeSettings, DEFAULT_SETTINGS } fr
 import { buildDemo } from './demo.js';
 import { buildJoinLink, readRoomParam } from './join-link.js';
 import { qrMatrix, qrSvg } from './qr-view.js';
+import { reconcileOrder, moveCard, applyOrder, dropIndex, indexAfterMove } from './hand-order.js';
 // pub・room・members はほかの端末が書く値。innerHTML に入れるときは必ず esc / num / safeCards などを通す
 import { esc, num, arr, obj, safeCard, safeCards, explainTexOf, texInlineSafe } from './safe-view.js';
 
@@ -41,6 +42,8 @@ const app = document.getElementById('app');
 const overlayRoot = document.getElementById('overlay-root');
 
 let V = null; // 最新の view { room, me, pub, hand }
+let drag = null;     // { id, pointerId, startX, startY, active, cards, lefts, centers, from, to, orderKey }
+let dragEndAt = 0;   // 並べ替えを終えた時刻（そのあとの click を選択に使わないため）
 const ui = {
   screen: 'top',             // ルーム外の画面: top | setup | join | rules | solo
   forceJoin: false,          // （開発用）ルームがあっても参加画面を出す
@@ -64,6 +67,7 @@ const ui = {
   confirmGoneLeave: false,   // ホスト不在：「自分だけ退室する」確認を表示中
   joinCode: [],              // 参加画面の4つの箱に入れておく数字（QR のリンクの ?room= など）
   focusJoinName: false,      // 参加画面を描いたら、ニックネーム欄にフォーカスを当てる
+  handOrders: new Map(),     // 手札の並び（自分で並べ替えたもの）：プレイヤーID → カードIDの配列。画面のメモリだけ（保存も通信もしない）
 };
 
 // ---------- 小道具 ----------
@@ -397,7 +401,7 @@ function gameHtml() {
     fieldInner += `<div class="need">${esc(requirementText(pub.field, pub.revolution))}</div>`;
   }
 
-  const hand = V.hand;
+  const hand = applyOrder(V.hand, ui.handOrders.get(me));   // 自分で並べ替えた順（無ければ標準の並び）
   const myRevealed = new Set(arr(revealed[me]));
   const handHtml = hand.map(c => cardHtml(c, { selectable: true, selected: ui.selected.has(c.id), revealed: myRevealed.has(c.id), showValue: st.hint === 'value' })).join('');
   const n = ui.selected.size;
@@ -425,6 +429,7 @@ function gameHtml() {
       <span>${meDone ? `上がり（${num(finished.indexOf(me) + 1)}位）` : `残り ${num(hand.length)}枚`}</span>
       <span class="pub-count ${myRevealed.size ? '' : 'zero'}">公開 ${num(myRevealed.size)}</span>
       ${skip[me] ? '<span>次の手番は1回休み</span>' : ''}
+      ${hand.length > 1 ? '<button class="btn small sort-hand" data-act="sort-hand">整列</button>' : ''}
       ${V.room && V.room.hostId === me ? `<button class="btn small end-game" data-act="end-game">${endLabel()}</button>` : ''}
     </div>
     <div class="hand-row">
@@ -563,6 +568,8 @@ function coverHtml(pid) {
 let hostKey = '';   // 画面に出しているホスト不在の状態（変わったときだけ描き直す）
 const hostKeyOf = st => (st.gone ? (st.canDelete ? 'gone-delete' : 'gone') : '');
 function render() {
+  // 手札をドラッグしている間は、描き直さない（つかんだカードが消えて操作が途切れるため）。離したあとに描き直す
+  if (drag?.active) return;
   const scr = currentScreen();
   const html = { top: topHtml, setup: setupHtml, solo: soloSetupHtml, join: joinHtml, rules: rulesHtml, wait: waitHtml, game: gameHtml, result: resultHtml }[scr]();
   const host = hostState();
@@ -645,7 +652,14 @@ function fitFaces() {
 function onView(v) {
   const prevMe = V?.me;
   const hadRoom = !!V?.room;
+  const prevPub = V?.pub;
   V = v;
+  // 手札の並び：新しいゲーム（前が進行中でなかった／ゲーム番号が変わった）なら標準の並びに戻す。
+  // 同じゲームの中では、消えたカードを外し、増えたカード（チャレンジで戻ったもの）を右端に入れる
+  const newGame = !prevPub || prevPub.phase === 'finished'
+    || (v.room?.gameNo !== undefined && ui.gameNo !== null && v.room.gameNo !== ui.gameNo);
+  if (newGame || !v.room) ui.handOrders.clear();
+  if (v.me) ui.handOrders.set(v.me, reconcileOrder(ui.handOrders.get(v.me), v.hand.map(c => c.id)));
   // ルームが無くなったら（ホストが閉じた・自分が退室した）トップに戻る
   if (hadRoom && !v.room) { ui.screen = 'top'; ui.forceJoin = false; }
   if (!v.room) { ui.confirmClose = false; ui.confirmEnd = false; ui.confirmAbandon = false; }
@@ -691,7 +705,7 @@ function switchNet(next) {
   net = next;
   V = null;
   ui.seenEventSeq = 0; ui.seenNoticeSeq = 0; ui.judge = null; ui.gameNo = null;
-  ui.selected.clear(); ui.bubble = null;
+  ui.selected.clear(); ui.bubble = null; ui.handOrders.clear();
   ui.confirmEnd = false; ui.confirmClose = false;
   if (badge) badge.hidden = isSolo();
   unsubscribe = net.subscribe(onView);
@@ -708,6 +722,8 @@ async function exitSolo() {
 document.addEventListener('click', async e => {
   const cardEl = e.target.closest('.hand .card[data-card]');
   if (cardEl) {
+    // ドラッグで並べ替えたあとに出る click は、選択に使わない
+    if (dragEndAt && performance.now() - dragEndAt < 400) { dragEndAt = 0; ui.longPressed = false; return; }
     if (ui.longPressed) { ui.longPressed = false; return; }
     const id = cardEl.dataset.card;
     if (ui.selected.has(id)) ui.selected.delete(id);
@@ -810,6 +826,7 @@ document.addEventListener('click', async e => {
       if (lp) await call(net.challenge(lp.playId));
       break;
     }
+    case 'sort-hand': if (V?.me) { ui.handOrders.set(V.me, V.hand.map(c => c.id)); render(); } break;
     case 'bubble': ui.bubble = ui.bubble === el.dataset.id ? null : el.dataset.id; render(); break;
     case 'judge-close': ui.seenEventSeq = ui.judge?.seq ?? ui.seenEventSeq; ui.judge = null; render(); break;
     case 'cover-open': ui.cover = null; render(); break;
@@ -878,6 +895,75 @@ let pressCard = null;
 ['pointerup', 'pointercancel'].forEach(t => document.addEventListener(t, () => { if (pressTimer || pop) hidePop(); }, true));
 document.addEventListener('pointerleave', e => { if (e.target === pressCard && (pressTimer || pop)) hidePop(); }, true);
 document.addEventListener('contextmenu', e => { if (e.target.closest('.card')) e.preventDefault(); });
+
+// ---------- 手札の並べ替え（ドラッグ。指でもマウスでも同じ Pointer Events） ----------
+// 8px 未満の動きはタップ（これまでどおり選択）。8px 以上動いたら並べ替えで、選択は変えず、ヒントも閉じる。
+// ドラッグ中は DOM を作り直さず、translate でカードを動かす（位置は横座標だけで決める）。離したときに確定する。
+const DRAG_THRESHOLD = 8;
+
+function endDrag(commit) {
+  const d = drag;
+  drag = null;
+  if (!d?.active) return;
+  for (const el of d.cards) { el.style.translate = ''; el.style.scale = ''; el.classList.remove('dragging'); }
+  d.hand?.classList.remove('sorting');
+  dragEndAt = performance.now();
+  ui.longPressed = false;
+  const cur = ui.handOrders.get(V?.me);
+  // ドラッグ中に手札が変わっていたら（チャレンジで戻ったなど）、動かさない
+  if (commit && cur && d.to !== d.from && cur.join('|') === d.orderKey) ui.handOrders.set(V.me, moveCard(cur, d.from, d.to));
+  render();
+}
+
+function startDrag() {
+  const cards = [...app.querySelectorAll('.hand .card[data-card]')];
+  const from = cards.findIndex(el => el.dataset.card === drag.id);
+  if (from < 0) return false;
+  const rects = cards.map(el => el.getBoundingClientRect());
+  Object.assign(drag, {
+    active: true, cards, from, to: from, hand: cards[from].parentElement,
+    lefts: rects.map(r => r.left), centers: rects.map(r => r.left + r.width / 2),
+    orderKey: (ui.handOrders.get(V?.me) ?? []).join('|'),
+  });
+  hidePop();
+  ui.longPressed = false;
+  try { cards[from].setPointerCapture(drag.pointerId); } catch { /* つかめなくても、document で受け取る */ }
+  drag.hand.classList.add('sorting');
+  cards[from].classList.add('dragging');
+  return true;
+}
+
+document.addEventListener('pointerdown', e => {
+  if (!e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  const cardEl = e.target.closest?.('.hand .card[data-card]');
+  if (drag) endDrag(false);   // 前の操作の後始末が残っていたら捨てる
+  if (!cardEl || overlayRoot.firstElementChild) return;   // 判定・確認などの重ね画面があるときは並べ替えない
+  drag = { id: cardEl.dataset.card, pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, active: false };
+});
+
+document.addEventListener('pointermove', e => {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  const dx = e.clientX - drag.startX, dy = e.clientY - drag.startY;
+  if (!drag.active) {
+    if (Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
+    if (!startDrag()) { drag = null; return; }
+  }
+  const el = drag.cards[drag.from];
+  const ty = Math.max(-80, Math.min(30, dy));
+  el.style.translate = `${num(dx)}px ${num(ty)}px`;
+  el.style.scale = '1.08';
+  const to = dropIndex(drag.centers, drag.from, e.clientX);
+  if (to === drag.to) return;
+  drag.to = to;
+  drag.cards.forEach((c, i) => {
+    if (i === drag.from) return;
+    const j = indexAfterMove(i, drag.from, to);
+    c.style.translate = j === i ? '' : `${num(drag.lefts[j] - drag.lefts[i])}px 0`;
+  });
+});
+
+document.addEventListener('pointerup', e => { if (drag && e.pointerId === drag.pointerId) endDrag(true); });
+document.addEventListener('pointercancel', e => { if (drag && e.pointerId === drag.pointerId) endDrag(false); });
 
 window.addEventListener('resize', () => requestAnimationFrame(afterRender));
 
