@@ -1,0 +1,9 @@
+{
+  "name": "sankakuhi-daifugo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/rules.test.js tests/net.test.js tests/database-rules.test.js tests/ui-safety.test.js",
+    "serve": "node serve.mjs"
+  }
+}

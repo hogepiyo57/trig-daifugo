@@ -1,0 +1,676 @@
+// 三角比大富豪 — 画面（1ページ内で切り替え）
+// 通信アダプタから「公開状態」と「自分の手札」を別々に受け取って描く。
+// js/firebase-config.js があればオンライン（net.js・Firebase）、無ければローカル（local-net.js）で動く。
+import { createNet as createLocalNet } from './local-net.js';
+import { createNet as createOnlineNet } from './net.js';
+import { createFirebaseBackend, isUsableConfig } from './firebase-backend.js';
+import { cardTex, cardValue, valueTex } from './cards.js';
+import { requirementText, MAX_PLAY } from './rules.js';
+import { canChallenge, recommendedDeck, normalizeSettings, DEFAULT_SETTINGS } from './game.js';
+import { buildDemo } from './demo.js';
+// pub・room・members はほかの端末が書く値。innerHTML に入れるときは必ず esc / num / safeCards などを通す
+import { esc, num, arr, obj, safeCard, safeCards, explainTexOf, texInlineSafe } from './safe-view.js';
+
+/** firebase-config.js を読む（無い・空なら null） */
+async function loadFirebaseConfig() {
+  try {
+    const m = await import('./firebase-config.js');
+    const c = m.firebaseConfig ?? m.default;
+    return isUsableConfig(c) ? c : null;
+  } catch {
+    return null;
+  }
+}
+const startParams = new URLSearchParams(location.search);
+// デモ表示（?demo=）と ?local は、設定があってもローカルで動かす
+const firebaseConfig = startParams.has('demo') || startParams.has('local') ? null : await loadFirebaseConfig();
+const net = firebaseConfig ? createOnlineNet({ backend: createFirebaseBackend(firebaseConfig) }) : createLocalNet();
+if (net.kind === 'local') {
+  const badge = document.createElement('div');
+  badge.className = 'mode-badge';
+  badge.textContent = 'ローカルモード';
+  document.body.appendChild(badge);
+}
+const app = document.getElementById('app');
+const overlayRoot = document.getElementById('overlay-root');
+
+let V = null; // 最新の view { room, me, pub, hand }
+const ui = {
+  screen: 'top',             // ルーム外の画面: top | setup | join | rules
+  forceJoin: false,          // （開発用）ルームがあっても参加画面を出す
+  setup: { ...DEFAULT_SETTINGS },
+  name: '',
+  selected: new Set(),
+  bubble: null,              // 公開カードの吹き出しを開いている席
+  seenEventSeq: 0,
+  seenNoticeSeq: 0,
+  judge: null,               // 表示中の判定
+  cover: null,               // （ローカル版）切り替え時の目隠し
+  lastMe: null,
+  longPressed: false,
+  gameNo: null,              // （オンライン）いま表示しているゲームの番号
+  seenConnSeq: 0,            // （オンライン）通信のお知らせ
+  confirmClose: false,       // ホストの「退室」：ルームを閉じるかの確認を表示中
+};
+
+// ---------- 小道具 ----------
+// tex() に渡すのは、このアプリが作った TeX だけ（カードIDから作り直したもの、値の形を確かめたもの）
+function tex(src) {
+  if (window.katex) return window.katex.renderToString(String(src), { throwOnError: false, trust: false, maxExpand: 100 });
+  return esc(String(src).replace(/\\mathrm\{(\w+)\}/g, '$1').replace(/\^\\circ/g, '°').replace(/\\/g, ''));
+}
+/** ネットから来た文の $…$ を TeX にする（値の形だけ許す） */
+const texInline = s => texInlineSafe(s, tex);
+const HINT_LABEL = { none: 'なし', figure: '図', value: '値' };
+const hintLabel = h => (Object.hasOwn(HINT_LABEL, h) ? HINT_LABEL[h] : '');
+const onoff = b => (b ? 'オン' : 'オフ');
+const nameOf = id => V?.room?.members.find(m => m.id === id)?.name ?? arr(V?.pub?.seats).find(p => p?.id === id)?.name ?? '？';
+/** （オンライン）切断中の参加者か */
+const isOffline = id => V?.room?.members.find(m => m.id === id)?.connected === false;
+const offlineTag = id => (isOffline(id) ? '<span class="offline-tag">再接続中</span>' : '');
+
+let toastTimer = null;
+function toast(text, kind = '') {
+  document.querySelector('.toast')?.remove();
+  const el = document.createElement('div');
+  el.className = `toast ${kind}`;
+  el.textContent = text;
+  document.body.appendChild(el);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.remove(), 2400);
+}
+async function call(p) {
+  const r = await p;
+  if (r && !r.ok) toast(r.error, 'error');
+  return r;
+}
+
+// ---------- 単位円（ヒントの図・場の背景） ----------
+function unitCircleSvg(card = null, { plain = false } = {}) {
+  const parts = [];
+  parts.push('<svg viewBox="-2.1 -2.1 4.2 4.2" xmlns="http://www.w3.org/2000/svg">');
+  parts.push(`<line x1="-2" y1="0" x2="2" y2="0" stroke="${plain ? '#fff' : '#2B2A4C'}" stroke-width="0.04"/>`);
+  parts.push(`<line x1="0" y1="-2" x2="0" y2="2" stroke="${plain ? '#fff' : '#2B2A4C'}" stroke-width="0.04"/>`);
+  parts.push(`<circle cx="0" cy="0" r="1" fill="none" stroke="${plain ? '#fff' : '#2B2A4C'}" stroke-width="${plain ? 0.06 : 0.05}"/>`);
+  if (card) {
+    const t = card.angle * Math.PI / 180;
+    const x = Math.cos(t), y = -Math.sin(t);
+    const strong = f => (card.func === f ? 0.12 : 0.06);
+    // tan: x=1 の直線上
+    parts.push('<line x1="1" y1="-2" x2="1" y2="2" stroke="#9AA" stroke-width="0.025" stroke-dasharray="0.08 0.06"/>');
+    if (card.angle !== 90) {
+      const tanv = Math.tan(t);
+      const ty = Math.max(-2, Math.min(2, -tanv));
+      parts.push(`<line x1="0" y1="0" x2="1" y2="${ty}" stroke="#2B9348" stroke-width="0.03" stroke-dasharray="0.08 0.06"/>`);
+      parts.push(`<line x1="1" y1="0" x2="1" y2="${ty}" stroke="#2B9348" stroke-width="${strong('tan')}"/>`);
+    }
+    parts.push(`<line x1="0" y1="0" x2="${x}" y2="0" stroke="#E64980" stroke-width="${strong('cos')}"/>`);
+    parts.push(`<line x1="${x}" y1="0" x2="${x}" y2="${y}" stroke="#1C7ED6" stroke-width="${strong('sin')}"/>`);
+    parts.push(`<line x1="0" y1="0" x2="${x}" y2="${y}" stroke="#2B2A4C" stroke-width="0.05"/>`);
+    // 角の弧
+    const r = 0.3, large = card.angle > 180 ? 1 : 0;
+    if (card.angle > 0) parts.push(`<path d="M ${r} 0 A ${r} ${r} 0 ${large} 0 ${r * Math.cos(t)} ${-r * Math.sin(t)}" fill="none" stroke="#FF922B" stroke-width="0.05"/>`);
+    parts.push(`<circle cx="${x}" cy="${y}" r="0.08" fill="#FF6B6B" stroke="#2B2A4C" stroke-width="0.03"/>`);
+  }
+  parts.push('</svg>');
+  return parts.join('');
+}
+
+// ---------- カード ----------
+function cardHtml(c, { selectable = false, selected = false, revealed = false, showValue = false } = {}) {
+  const cls = ['card', c.joker ? 'joker' : c.func];
+  if (selected) cls.push('selected');
+  if (revealed) cls.push('revealed');
+  if (!selectable) cls.push('static');
+  const val = showValue ? `<span class="val">${c.joker ? '自由' : tex(valueTex(cardValue(c)))}</span>` : '';
+  return `<div class="${esc(cls.join(' '))}" ${selectable ? `data-card="${esc(c.id)}"` : ''} role="button" aria-label="${esc(c.func)}${num(c.angle)}度">
+    ${revealed ? '<span class="pub-band">公開</span>' : ''}
+    ${c.joker ? '<span class="joker-tag">JOKER</span>' : ''}
+    <span class="face">${tex(cardTex(c))}</span>${val}
+  </div>`;
+}
+
+// ---------- 画面の選択 ----------
+function currentScreen() {
+  if (!V?.room) return ['top', 'setup', 'join', 'rules'].includes(ui.screen) ? ui.screen : 'top';
+  if (V.room.status === 'waiting') return ui.forceJoin ? 'join' : 'wait';
+  if (!V.pub) return 'wait';
+  if (V.pub.phase === 'finished') return 'result';
+  return 'game';
+}
+
+// ---------- 各画面 ----------
+function topHtml() {
+  return `<main class="lobby">
+    <h1>三角比大富豪</h1>
+    <p class="sub">2〜5人で対戦</p>
+    <div class="stack">
+      <button class="btn primary big" data-act="go" data-to="setup">ルームを作る</button>
+      <button class="btn big" data-act="go" data-to="join">ルームに入る</button>
+      <button class="btn big" data-act="go" data-to="rules">ルール説明</button>
+    </div>
+  </main>`;
+}
+
+function segHtml(key, options, cur, disabledFn = () => false, extraFn = () => '') {
+  return `<div class="seg">${options.map(([v, label]) =>
+    `<button data-act="set" data-key="${key}" data-val="${v}" class="${String(cur) === String(v) ? 'on' : ''}" ${disabledFn(v) ? 'disabled' : ''}>${label}${extraFn(v)}</button>`).join('')}</div>`;
+}
+
+function setupHtml() {
+  const s = ui.setup;
+  const rec = recommendedDeck(s.maxPlayers);
+  return `<main class="lobby">
+    <h2>ルーム設定</h2>
+    <div class="panel">
+      <div class="setting"><span class="label">ニックネーム</span>
+        <input class="text-input" id="host-name" maxlength="10" placeholder="なまえ" value="${esc(ui.name)}"></div>
+      <div class="setting"><span class="label">人数上限</span>
+        ${segHtml('maxPlayers', [[2, '2人'], [3, '3人'], [4, '4人'], [5, '5人']], s.maxPlayers)}</div>
+      <div class="setting"><span class="label">カードの枚数</span>
+        <div>${segHtml('deckSize', [[27, '27枚'], [54, '54枚']], s.deckSize, v => v !== rec, v => (v === rec ? '<span class="tag-rec">自動</span>' : ''))}
+        <p class="note">人数で自動：2〜3人は27枚（1セット＋ジョーカー1枚）、4〜5人は54枚（2セット＋ジョーカー2枚）</p></div></div>
+      <div class="setting"><span class="label">ヒント</span>
+        ${segHtml('hint', [['none', 'なし'], ['figure', '図'], ['value', '値']], s.hint)}</div>
+      <div class="setting"><span class="label">0切り</span>
+        ${segHtml('zeroCut', [[true, 'オン'], [false, 'オフ']], s.zeroCut)}</div>
+      <div class="setting"><span class="label">革命</span>
+        <div>${segHtml('revolution', [[true, 'オン'], [false, 'オフ']], s.revolution)}
+        <p class="note">0の4枚出しは、0切りと革命が両方オンなら革命が優先</p></div></div>
+    </div>
+    <div class="row-btns">
+      <button class="btn" data-act="go" data-to="top">戻る</button>
+      <button class="btn primary big" data-act="create">ルームを作る</button>
+    </div>
+  </main>`;
+}
+
+function joinHtml() {
+  return `<main class="lobby join">
+    <h2>ルームに入る</h2>
+    <div class="panel">
+      <span class="field-label">ルームコード（4桁）</span>
+      <div class="code-boxes">${[0, 1, 2, 3].map(i => `<input inputmode="numeric" maxlength="1" class="code-box" data-i="${i}" autocomplete="off">`).join('')}</div>
+      <span class="field-label" style="margin-top:14px">ニックネーム</span>
+      <input class="text-input" id="join-name" maxlength="10" placeholder="なまえ" value="">
+    </div>
+    <div class="row-btns">
+      <button class="btn" data-act="join-back">戻る</button>
+      <button class="btn primary big" data-act="join">入室する</button>
+    </div>
+  </main>`;
+}
+
+function summaryText(s) {
+  return `${num(s.deckSize)}枚　人数上限 ${num(s.maxPlayers)}人　ヒント：${esc(hintLabel(s.hint))}　0切り：${onoff(s.zeroCut)}　革命：${onoff(s.revolution)}`;
+}
+
+function devBarHtml() {
+  if (net.kind !== 'local' || !V?.room) return '';
+  const opts = V.room.members.map(m => `<option value="${esc(m.id)}" ${m.id === V.me ? 'selected' : ''}>${esc(m.name)}</option>`).join('');
+  const turnBtn = V.pub && V.pub.turn && V.pub.turn !== V.me ? '<button class="btn small" data-act="dev-turn">手番の人へ</button>' : '';
+  const waitBtns = V.room.status === 'waiting'
+    ? '<button class="btn small" data-act="dev-add">仮の参加者を追加</button><button class="btn small" data-act="dev-join">参加画面で入る</button>' : '';
+  return `<div class="devbar">ローカルモード（開発用）　プレイヤーの切り替え：<select data-act="dev-switch">${opts}</select>${turnBtn}${waitBtns}</div>`;
+}
+
+function waitHtml() {
+  const r = V.room;
+  const isHost = V.me === r.hostId;
+  const rows = [];
+  const max = Math.min(5, num(r.settings.maxPlayers));
+  for (let i = 0; i < max; i++) {
+    const m = r.members[i];
+    rows.push(m
+      ? `<li>${esc(m.name)}${m.id === r.hostId ? '<span class="host-mark">ホスト</span>' : ''}${m.id === V.me ? '（あなた）' : ''}${offlineTag(m.id)}</li>`
+      : '<li class="empty">空席</li>');
+  }
+  return `<main class="lobby">
+    <h2>待機室</h2>
+    <p style="margin:0;font-weight:800">ルームコード</p>
+    <p class="room-code">${esc(r.code)}</p>
+    <p class="summary">${summaryText(r.settings)}</p>
+    <div class="panel"><ul class="members">${rows.join('')}</ul></div>
+    ${isHost
+      ? `<button class="btn primary big" data-act="start" ${r.members.length < 2 ? 'disabled' : ''}>ゲーム開始（${num(r.members.length)}人）</button>`
+      : '<p class="waiting-msg">ホストの開始を待っています</p>'}
+    <button class="btn small" data-act="leave">退室</button>
+    ${devBarHtml()}
+  </main>`;
+}
+
+function rulesHtml() {
+  return `<main class="lobby">
+    <h2>ルール説明</h2>
+    <div class="panel rules-text">
+      <h3>カード</h3>
+      <ul>
+        <li>${tex('0^\\circ')}〜${tex('180^\\circ')} の9つの角 × ${tex('\\sin, \\cos, \\tan')}。${tex('\\tan 90^\\circ')} はジョーカーです。</li>
+        <li>強さは値の大きさで決まります（13段階）。いちばん弱いのは ${tex('\\tan 120^\\circ = -\\sqrt{3}')}、いちばん強いのは ${tex('\\tan 60^\\circ = \\sqrt{3}')}。</li>
+        <li>値が同じカードは同じ強さです（例：${tex('\\sin 30^\\circ = \\cos 60^\\circ = \\frac{1}{2}')}）。</li>
+      </ul>
+      <h3>出し方</h3>
+      <ul>
+        <li>場と同じ枚数で、場より強い「同じ値」の組を出します（1〜4枚）。場が空なら好きな組を出せます。</li>
+        <li>出せないときや出したくないときはパス。全員がパスすると場が流れ、最後に出した人から始めます。</li>
+        <li>ジョーカーは何の値にもなれます。ジョーカー1枚は、場の1枚出しに必ず勝てます。</li>
+        <li>0切り：値が ${tex('0')} のカードを出すと場が流れ、もう一度出せます。</li>
+        <li>革命：同じ値を4枚以上出すと、強弱が逆になります。</li>
+      </ul>
+      <h3>チャレンジ</h3>
+      <ul>
+        <li>カードは、ルールに合わなくても出せてしまいます。反則だと思ったら「チャレンジ」！</li>
+        <li>当たり：出したカードは手札に戻り、ゲームが終わるまで「公開カード」になります。</li>
+        <li>外れ：チャレンジした人は、次の手番が1回休みです。</li>
+        <li>だれもチャレンジしなかった反則は、結果画面で「見逃された反則」として発表されます。</li>
+      </ul>
+      <h3>順位</h3>
+      <ul><li>早く手札をなくした順に、大富豪・富豪・平民・貧民・大貧民です。</li></ul>
+    </div>
+    <button class="btn" data-act="go" data-to="top">戻る</button>
+  </main>`;
+}
+
+function gameHtml() {
+  const pub = V.pub, me = V.me;
+  // pub はホスト端末が書く値。形を信じすぎない（設定はふつうの形に直し、配列・オブジェクトは確かめてから使う）
+  const st = normalizeSettings(obj(pub.settings));
+  const myTurn = pub.turn === me;
+  const finished = arr(pub.finished), revealed = obj(pub.revealed), passed = obj(pub.passed), skip = obj(pub.skip);
+  const handCounts = obj(pub.handCounts);
+  const seatIds = arr(pub.seats).map(p => p?.id);
+  const i0 = Math.max(0, seatIds.indexOf(me));
+  const others = [...seatIds.slice(i0 + 1), ...seatIds.slice(0, i0)].filter(id => id !== me);
+
+  const seats = others.map(id => {
+    const done = finished.includes(id);
+    const place = finished.indexOf(id) + 1;
+    const turn = pub.turn === id;
+    const rv = safeCards(revealed[id]);
+    const cls = ['seat', turn ? 'turn' : '', passed[id] ? 'passed' : '', done ? 'done' : '', isOffline(id) ? 'offline' : ''].join(' ');
+    const bubble = ui.bubble === id
+      ? `<div class="bubble">${rv.length ? rv.map(c => cardHtml(c, { revealed: true })).join('') : '<span class="empty-msg">公開カードはありません</span>'}</div>` : '';
+    return `<div class="${cls}">
+      <div class="nm">${esc(nameOf(id))}</div>
+      <div class="info">
+        ${done ? `<span>上がり（${num(place)}位）</span>` : `<span>残り ${num(handCounts[id])}枚</span>`}
+        <button class="badge ${rv.length ? 'has' : ''}" data-act="bubble" data-id="${esc(id)}">公開 ${num(rv.length)}</button>
+        ${turn ? '<span class="thinking">考え中…</span>' : ''}
+        ${passed[id] && !turn ? '<span>パス</span>' : ''}
+        ${skip[id] ? '<span>次は休み</span>' : ''}
+        ${offlineTag(id)}
+      </div>${bubble}
+    </div>`;
+  }).join('');
+
+  // 場
+  let fieldInner;
+  const lp = pub.lastPlay;
+  if (pub.field) {
+    fieldInner = `<div class="cards">${safeCards(pub.field.cardIds).map(c => cardHtml(c)).join('')}</div>
+      <div class="caption">${esc(nameOf(pub.field.by))}が出した（${num(pub.field.count)}枚）</div>`;
+  } else if (lp && lp.status === 'open') {
+    fieldInner = `<div class="cards stale">${safeCards(lp.cardIds).map(c => cardHtml(c)).join('')}</div>
+      <div class="caption flowed">${esc(nameOf(lp.by))}が出した（${num(arr(lp.cardIds).length)}枚）→ 場が流れました</div>`;
+  } else {
+    fieldInner = '<div class="caption">場は空です</div>';
+  }
+  if (st.hint === 'value' && pub.phase === 'playing') {
+    fieldInner += `<div class="need">${esc(requirementText(pub.field, pub.revolution))}</div>`;
+  }
+
+  const hand = V.hand;
+  const myRevealed = new Set(arr(revealed[me]));
+  const handHtml = hand.map(c => cardHtml(c, { selectable: true, selected: ui.selected.has(c.id), revealed: myRevealed.has(c.id), showValue: st.hint === 'value' })).join('');
+  const n = ui.selected.size;
+  const lastCall = pub.phase === 'lastCall';
+  const canPlay = myTurn && pub.phase === 'playing' && n > 0;
+  const canPass = myTurn && (lastCall || (pub.phase === 'playing' && !!pub.field));
+  const meDone = finished.includes(me);
+
+  return `<main class="game">
+    <div class="topbar">
+      ${myTurn ? '<div class="turn-band">あなたの番</div>' : ''}
+      <div class="opts">革命：<b>${pub.revolution ? 'オン（強弱が逆）' : 'オフ'}</b>　0切り：<b>${onoff(st.zeroCut)}</b>　ヒント：<b>${esc(hintLabel(st.hint))}</b>${st.revolution ? '' : '　（革命なし）'}</div>
+      ${lastCall ? '<div class="last-call">最後の出しです。チャレンジするか、パスで確定</div>' : ''}
+      ${V.room && V.room.hostId !== me && isOffline(V.room.hostId) ? '<div class="host-off">ホストが再接続中です。ゲームを中断しています</div>' : ''}
+    </div>
+    <div class="seats">${seats}</div>
+    <div class="table">
+      <div class="field">${unitCircleSvg(null, { plain: true }).replace('<svg ', '<svg class="bg-circle" ')}${fieldInner}</div>
+      <div class="challenge-box">
+        <button class="challenge-btn" data-act="challenge" ${canChallenge(pub, me) ? '' : 'disabled'}>チャレンジ</button>
+        <small>反則だと思ったら押す。<br>外れると1回休み</small>
+      </div>
+    </div>
+    <div class="me-line">
+      <span>${esc(nameOf(me))}（あなた）</span>
+      <span>${meDone ? `上がり（${num(finished.indexOf(me) + 1)}位）` : `残り ${num(hand.length)}枚`}</span>
+      <span class="pub-count ${myRevealed.size ? '' : 'zero'}">公開 ${num(myRevealed.size)}</span>
+      ${skip[me] ? '<span>次の手番は1回休み</span>' : ''}
+    </div>
+    <div class="hand-row">
+      <div class="hand">${handHtml}</div>
+      <div class="hand-btns">
+        <button class="btn" data-act="pass" ${canPass ? '' : 'disabled'}>${lastCall ? 'パス（確定）' : 'パス'}</button>
+        <button class="btn primary" data-act="play" ${canPlay ? '' : 'disabled'}>出す（${num(n)}枚）</button>
+      </div>
+    </div>
+    ${devBarHtml()}
+  </main>`;
+}
+
+function resultHtml() {
+  const pub = V.pub;
+  const rows = arr(pub.standings).map(r => obj(r)).map(r =>
+    `<tr class="${num(r.place) === 1 ? 'first' : ''}"><td>${num(r.place)}位</td><td>${esc(r.title)}</td><td>${esc(r.name)}${r.id === V.me ? '（あなた）' : ''}</td></tr>`).join('');
+  const missed = arr(pub.missedFouls).map(f => obj(f));
+  // 式は pub の TeX を使わず、カードIDから作り直す
+  const fouls = missed.length
+    ? `<ul class="fouls">${missed.map(f => `<li>
+        <div class="who">${esc(f.name)}</div>
+        <div class="eqs">${explainTexOf(f.cardIds).map(t => `<span>${tex(t)}</span>`).join('')}</div>
+        <div class="why">${esc(f.reasonText)}　${texInline(f.detail)}</div></li>`).join('')}</ul>`
+    : '<p style="margin:0;font-weight:700">見逃された反則はありませんでした。</p>';
+  return `<main class="lobby">
+    <h2>結果</h2>
+    <div class="panel"><table class="result-table">${rows}</table></div>
+    <div class="panel"><h3 style="margin:0 0 10px">見逃された反則</h3>${fouls}</div>
+    <div class="row-btns">
+      <button class="btn primary big" data-act="rematch">もう一度</button>
+      <button class="btn" data-act="leave">退室</button>
+    </div>
+    ${devBarHtml()}
+  </main>`;
+}
+
+// ---------- 重ねる画面 ----------
+function judgeHtml(ev) {
+  // 式は pub の TeX を使わず、カードIDから作り直す
+  const lines = explainTexOf(ev.cardIds).map(t => `<li>${tex(t)}</li>`).join('');
+  const result = ev.success
+    ? `手札に戻り、ゲームが終わるまで公開カードになります。${esc(ev.byName)}の手番に戻ります`
+    : `${esc(ev.challengerName)}は、次の手番が1回休みです`;
+  return `<div class="overlay"><div class="dialog">
+    <div class="stamp ${ev.success ? 'ok' : 'ng'}">${ev.success ? 'チャレンジ成功' : 'チャレンジ失敗'}</div>
+    <div>${esc(ev.challengerName)} → ${esc(ev.byName)}の出し</div>
+    <ul class="judge-lines">${lines}</ul>
+    <div class="judge-reason">${ev.success ? `反則：${esc(ev.reasonText)}` : '反則ではありませんでした'}</div>
+    ${ev.detail ? `<div class="judge-detail">${texInline(ev.detail)}</div>` : ''}
+    <div class="judge-result">${result}</div>
+    <button class="btn primary" data-act="judge-close">閉じる</button>
+  </div></div>`;
+}
+
+/** ホストの「退室」：ルームを閉じるかの確認 */
+function confirmCloseHtml() {
+  return `<div class="overlay"><div class="dialog">
+    <h2 style="margin:0">ルームを閉じますか？</h2>
+    <p style="margin:0;font-weight:700">あなたはホストです。退室するとルームは削除され、全員がトップに戻ります。</p>
+    <div class="row-btns">
+      <button class="btn" data-act="close-cancel">やめる</button>
+      <button class="btn primary" data-act="close-ok">閉じて退室</button>
+    </div>
+  </div></div>`;
+}
+
+function coverHtml(pid) {
+  return `<div class="overlay cover"><div class="dialog">
+    <h2 style="margin:0">${esc(nameOf(pid))}の画面に切り替えます</h2>
+    <p style="margin:0;font-weight:700">${esc(nameOf(pid))}以外の人は画面を見ないでください。</p>
+    <button class="btn primary big" data-act="cover-open">${esc(nameOf(pid))}として表示する</button>
+  </div></div>`;
+}
+
+// ---------- 描画 ----------
+function render() {
+  const scr = currentScreen();
+  const html = { top: topHtml, setup: setupHtml, join: joinHtml, rules: rulesHtml, wait: waitHtml, game: gameHtml, result: resultHtml }[scr]();
+  app.innerHTML = html;
+  let ov = '';
+  if (ui.confirmClose && (scr === 'wait' || scr === 'result')) ov = confirmCloseHtml();
+  else if (ui.cover) ov = coverHtml(ui.cover);
+  else if (ui.judge && (scr === 'game' || scr === 'result')) ov = judgeHtml(ui.judge);
+  overlayRoot.innerHTML = ov;
+  requestAnimationFrame(afterRender);
+}
+
+function afterRender() {
+  const scale = Math.max(0.72, Math.min(1.35, window.innerWidth / 1024));
+  const field = app.querySelector('.field');
+  if (field) {
+    const cw = 84 * scale;
+    setCardVars(field, cw);
+  }
+  const hand = app.querySelector('.hand');
+  if (hand) layoutHand(hand, scale);
+  fitFaces();
+}
+
+function setCardVars(el, cw) {
+  el.style.setProperty('--cw', `${cw}px`);
+  el.style.setProperty('--ch', `${cw * 104 / 72}px`);
+  el.style.setProperty('--cfs', `${cw * 22 / 72}px`);
+}
+
+/** 手札が1行に収まるよう、画面幅からカードの大きさを決める */
+function layoutHand(hand, scale) {
+  const n = hand.children.length;
+  const avail = hand.clientWidth;
+  const gap = 6;
+  let cw = 72 * scale;
+  if (n > 0) {
+    const fit = (avail - gap * (n - 1)) / n;
+    if (fit < cw) cw = Math.max(fit, 46);
+  }
+  setCardVars(hand, cw);
+  if (n > 1 && n * cw + gap * (n - 1) > avail) {
+    hand.classList.add('overlap');
+    hand.style.setProperty('--overlap', `${(avail - n * cw) / (n - 1)}px`);
+  } else {
+    hand.classList.remove('overlap');
+  }
+}
+
+/** 式が1行でカードからはみ出すときだけ文字を小さくする */
+function fitFaces() {
+  document.querySelectorAll('.card .face').forEach(face => {
+    face.style.fontSize = '';
+    const card = face.parentElement;
+    const avail = card.clientWidth - 6;
+    const w = face.scrollWidth;
+    if (w > avail && w > 0) {
+      const fs = parseFloat(getComputedStyle(face).fontSize);
+      face.style.fontSize = `${Math.floor(fs * avail / w * 10) / 10}px`;
+    }
+  });
+}
+
+// ---------- 状態の受け取り ----------
+net.subscribe(v => {
+  const prevMe = V?.me;
+  const hadRoom = !!V?.room;
+  V = v;
+  // ルームが無くなったら（ホストが閉じた・自分が退室した）トップに戻る
+  if (hadRoom && !v.room) { ui.screen = 'top'; ui.forceJoin = false; }
+  if (!v.room) ui.confirmClose = false;
+  if (prevMe !== v.me) { ui.selected.clear(); ui.bubble = null; }
+  // （オンライン）通信のお知らせ（「ルームが閉じられました」など）
+  if (v.conn && v.conn.seq > ui.seenConnSeq) {
+    ui.seenConnSeq = v.conn.seq;
+    if (v.conn.message) toast(v.conn.message, v.conn.kind);
+  }
+  // （オンライン）ゲームが変わったら判定・お知らせの既読を数え直す。
+  // 開いた直後は、すでに出ていた判定やお知らせを出し直さない。
+  const gameNo = v.room?.gameNo;
+  if (gameNo !== undefined && gameNo !== ui.gameNo) {
+    if (ui.gameNo === null) {
+      ui.seenEventSeq = v.pub?.event?.seq ?? 0;
+      ui.seenNoticeSeq = v.pub?.notice?.seq ?? 0;
+      ui.gameNo = v.pub ? gameNo : ui.gameNo;
+    } else {
+      ui.seenEventSeq = 0; ui.seenNoticeSeq = 0; ui.judge = null; ui.gameNo = gameNo;
+    }
+  }
+  if (!v.room) ui.gameNo = null;
+  // 手札にないカードは選択から外す
+  const ids = new Set(v.hand.map(c => c.id));
+  for (const id of [...ui.selected]) if (!ids.has(id)) ui.selected.delete(id);
+  if (v.pub?.event && v.pub.event.seq > ui.seenEventSeq) ui.judge = v.pub.event;
+  if (v.pub?.notice && v.pub.notice.seq > ui.seenNoticeSeq) {
+    ui.seenNoticeSeq = v.pub.notice.seq;
+    if (v.pub.phase !== 'finished') toast(v.pub.notice.text);
+  }
+  if (!v.room) { ui.judge = null; ui.cover = null; }
+  render();
+});
+
+// ---------- 操作 ----------
+document.addEventListener('click', async e => {
+  const cardEl = e.target.closest('.hand .card[data-card]');
+  if (cardEl) {
+    if (ui.longPressed) { ui.longPressed = false; return; }
+    const id = cardEl.dataset.card;
+    if (ui.selected.has(id)) ui.selected.delete(id);
+    else if (ui.selected.size >= MAX_PLAY) { toast(`一度に出せるのは${MAX_PLAY}枚までです`, 'error'); return; }
+    else ui.selected.add(id);
+    render();
+    return;
+  }
+  const el = e.target.closest('[data-act]');
+  if (!el || el.tagName === 'SELECT') {
+    if (ui.bubble && !e.target.closest('.bubble')) { ui.bubble = null; render(); }
+    return;
+  }
+  const act = el.dataset.act;
+  switch (act) {
+    case 'go': ui.screen = el.dataset.to; render(); break;
+    case 'set': {
+      const key = el.dataset.key;
+      let val = el.dataset.val;
+      if (key === 'maxPlayers' || key === 'deckSize') val = Number(val);
+      if (key === 'zeroCut' || key === 'revolution') val = val === 'true';
+      ui.setup = normalizeSettings({ ...ui.setup, [key]: val });
+      render();
+      break;
+    }
+    case 'create': {
+      const name = (document.getElementById('host-name')?.value || '').trim();
+      if (!name) { toast('ニックネームを入れてください', 'error'); return; }
+      ui.name = name;
+      await call(net.createRoom(ui.setup, name));
+      break;
+    }
+    case 'join': {
+      const code = [...document.querySelectorAll('.code-box')].map(i => i.value).join('');
+      const name = (document.getElementById('join-name')?.value || '').trim();
+      if (!/^\d{4}$/.test(code)) { toast('ルームコードは4桁の数字です', 'error'); return; }
+      if (!name) { toast('ニックネームを入れてください', 'error'); return; }
+      const r = await call(net.joinRoom(code, name));
+      if (r?.ok) { ui.forceJoin = false; render(); }
+      break;
+    }
+    case 'join-back':
+      if (ui.forceJoin) ui.forceJoin = false; else ui.screen = 'top';
+      render();
+      break;
+    case 'start': await call(net.startGame()); break;
+    case 'leave':
+      // ホストの退室はルームの削除になるので、先に確認する。ホスト以外はその人だけ退室
+      if (V?.room && V.room.hostId === V.me) { ui.confirmClose = true; render(); break; }
+      ui.screen = 'top'; ui.judge = null; await call(net.leave());
+      break;
+    case 'close-cancel': ui.confirmClose = false; render(); break;
+    case 'close-ok': ui.confirmClose = false; ui.screen = 'top'; ui.judge = null; await call(net.leave()); break;
+    case 'rematch': ui.judge = null; ui.seenEventSeq = 0; ui.seenNoticeSeq = 0; await call(net.rematch()); break;
+    case 'play': {
+      const ids = [...ui.selected];
+      const r = await call(net.play(ids));
+      if (r?.ok) { ui.selected.clear(); render(); }
+      break;
+    }
+    case 'pass': await call(net.pass()); break;
+    case 'challenge': {
+      const lp = V?.pub?.lastPlay;
+      if (lp) await call(net.challenge(lp.playId));
+      break;
+    }
+    case 'bubble': ui.bubble = ui.bubble === el.dataset.id ? null : el.dataset.id; render(); break;
+    case 'judge-close': ui.seenEventSeq = ui.judge?.seq ?? ui.seenEventSeq; ui.judge = null; render(); break;
+    case 'cover-open': ui.cover = null; render(); break;
+    case 'dev-add': await call(Promise.resolve(net.dev.addDummy())); break;
+    case 'dev-join': ui.forceJoin = true; render(); break;
+    case 'dev-turn': if (V?.pub?.turn) devSwitch(V.pub.turn); break;
+    default: break;
+  }
+});
+
+function devSwitch(pid) {
+  if (pid === V?.me) return;
+  const r = net.dev.switchTo(pid);
+  if (r.ok) { ui.cover = pid; render(); }
+}
+
+document.addEventListener('change', e => {
+  if (e.target.matches('select[data-act="dev-switch"]')) devSwitch(e.target.value);
+});
+
+document.addEventListener('input', e => {
+  const t = e.target;
+  if (t.id === 'host-name') ui.name = t.value;
+  if (t.classList.contains('code-box')) {
+    t.value = t.value.replace(/\D/g, '').slice(-1);
+    if (t.value) t.parentElement.querySelector(`.code-box[data-i="${Number(t.dataset.i) + 1}"]`)?.focus();
+  }
+});
+document.addEventListener('keydown', e => {
+  const t = e.target;
+  if (t.classList?.contains('code-box') && e.key === 'Backspace' && !t.value) {
+    t.parentElement.querySelector(`.code-box[data-i="${Number(t.dataset.i) - 1}"]`)?.focus();
+  }
+});
+
+// ---------- ヒント「図」：長押しで単位円 ----------
+let pressTimer = null;
+let pop = null;
+function hidePop() { clearTimeout(pressTimer); pressTimer = null; pop?.remove(); pop = null; }
+document.addEventListener('pointerdown', e => {
+  const cardEl = e.target.closest('.hand .card[data-card]');
+  if (!cardEl || V?.pub?.settings.hint !== 'figure') return;
+  hidePop();
+  pressCard = cardEl;
+  ui.longPressed = false;
+  pressTimer = setTimeout(() => {
+    const c = safeCard(cardEl.dataset.card);
+    if (!c) return;
+    ui.longPressed = true;
+    pop = document.createElement('div');
+    pop.className = 'hint-pop';
+    pop.innerHTML = `${unitCircleSvg(c)}<div class="cap">${tex(cardTex(c))}</div>`;
+    document.body.appendChild(pop);
+    const r = cardEl.getBoundingClientRect();
+    const pw = pop.offsetWidth, ph = pop.offsetHeight;
+    pop.style.left = `${Math.max(8, Math.min(window.innerWidth - pw - 8, r.left + r.width / 2 - pw / 2))}px`;
+    pop.style.top = `${Math.max(8, r.top - ph - 26)}px`;
+  }, 500);
+});
+let pressCard = null;
+['pointerup', 'pointercancel'].forEach(t => document.addEventListener(t, () => { if (pressTimer || pop) hidePop(); }, true));
+document.addEventListener('pointerleave', e => { if (e.target === pressCard && (pressTimer || pop)) hidePop(); }, true);
+document.addEventListener('contextmenu', e => { if (e.target.closest('.card')) e.preventDefault(); });
+
+window.addEventListener('resize', () => requestAnimationFrame(afterRender));
+
+// ---------- デモ表示（?demo=game など。画面確認用） ----------
+const params = new URLSearchParams(location.search);
+const demo = params.get('demo');
+if (demo) {
+  if (['top', 'setup', 'join', 'rules'].includes(demo)) { ui.screen = demo; render(); }
+  else {
+    const d = buildDemo(demo, { hint: params.get('hint') });
+    if (d) {
+      net.dev.inject(d.room, d.game, d.me);
+      if (d.bubble) { ui.bubble = d.bubble; render(); }
+    }
+  }
+}

@@ -1,0 +1,533 @@
+// 三角比大富豪 — net.js（Firebase版アダプタ）のテスト
+// 実際の Firebase にはつながず、tests/fake-firebase.js のメモリ上の偽実装で動かす。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createNet, orderActions, toGameAction, memberList, ROOM_STORAGE_KEY, SLOT_COUNT, ROOMS_FULL_MESSAGE, ROOM_CLOSED_MESSAGE } from '../js/net.js';
+import { createFakeServer, memoryStorage, SLOT_TTL_MS } from './fake-firebase.js';
+
+function lcg(seed) {
+  let s = seed >>> 0;
+  return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 2 ** 32; };
+}
+/** 決まった値を順に返す乱数（ルームコードを決める用） */
+const seq = (...xs) => { let i = 0; return () => xs[Math.min(i++, xs.length - 1)]; };
+/** ルームコード n になる乱数の値 */
+const forCode = n => (n - 1000 + 0.5) / 9000;
+
+function makeWorld(t) {
+  const server = createFakeServer();
+  const nets = [];
+  function player(uid, opt = {}) {
+    const client = opt.client ?? server.connect(uid);
+    const storage = opt.storage ?? memoryStorage();
+    const net = createNet({
+      backend: client.backend, storage, random: opt.random ?? lcg(uid.length * 7919 + nets.length),
+      rng: opt.rng ?? lcg(42), actionTimeoutMs: opt.timeout ?? 3000,
+    });
+    nets.push(net);
+    const p = { uid, client, storage, net, v: null };
+    net.subscribe(v => { p.v = v; });
+    return p;
+  }
+  t.after(() => nets.forEach(n => n.dispose()));
+  return { server, player };
+}
+
+async function roomWith(world, names, settings = { maxPlayers: 4 }) {
+  const { server, player } = world;
+  const [hostName, ...rest] = names;
+  const host = player(hostName, { random: seq(forCode(4321)) });
+  const r = await host.net.createRoom(settings, hostName.toUpperCase());
+  assert.equal(r.ok, true, r.error);
+  await server.settle();
+  const others = [];
+  for (const n of rest) {
+    const p = player(n);
+    const j = await p.net.joinRoom(r.code, n.toUpperCase());
+    assert.equal(j.ok, true, j.error);
+    others.push(p);
+  }
+  await server.settle();
+  return { code: r.code, host, others, all: [host, ...others] };
+}
+
+const byId = (ps, id) => ps.find(p => p.uid === id);
+
+// ---------- 小さな関数 ----------
+test('orderActions: サーバ時刻の早い順、同時刻はキー順', () => {
+  const list = orderActions({
+    u1: { kb: { type: 'pass', at: 30 }, ka: { type: 'pass', at: 10 } },
+    u2: { kz: { type: 'challenge', playId: 1, at: 20 }, ky: { type: 'pass', at: 20 } },
+    u3: { kx: { type: 'pass' } },
+  });
+  assert.deepEqual(list.map(a => `${a.uid}/${a.key}`), ['u1/ka', 'u2/ky', 'u2/kz', 'u1/kb', 'u3/kx']);
+});
+
+test('toGameAction: 中身を検証して game.js の形にする', () => {
+  assert.deepEqual(toGameAction({ uid: 'a', type: 'play', cardIds: ['J1'] }).action, { type: 'play', pid: 'a', cardIds: ['J1'] });
+  assert.deepEqual(toGameAction({ uid: 'a', type: 'play' }).action.cardIds, []);
+  assert.equal(toGameAction({ uid: 'a', type: 'play', cardIds: [1] }).error, '不明なカードです');
+  assert.equal(toGameAction({ uid: 'a', type: 'hack' }).error, '不明な操作です');
+  assert.equal(toGameAction({ uid: 'a', type: 'challenge', playId: '1' }).error, 'チャレンジの対象がわかりません');
+  assert.deepEqual(memberList({ b: { name: 'B', seat: 's2' }, a: { name: 'A', seat: 's0', connected: false } }),
+    [{ id: 'a', name: 'A', seat: 0, connected: false }, { id: 'b', name: 'B', seat: 2, connected: true }]);
+});
+
+// ---------- ルーム ----------
+test('ルーム作成：4桁コード・meta・席・保存', async t => {
+  const w = makeWorld(t);
+  const host = w.player('hostA', { random: seq(forCode(1000)) });
+  const r = await host.net.createRoom({ maxPlayers: 5, deckSize: 27 }, 'たろう');
+  assert.equal(r.ok, true);
+  assert.equal(r.code, '1000');
+  await w.server.settle();
+  const meta = w.server.read('rooms/1000/meta');
+  assert.equal(meta.hostUid, 'hostA');
+  assert.equal(meta.status, 'waiting');
+  assert.equal(meta.settings.deckSize, 54, '枚数は人数上限で自動');
+  assert.equal(typeof meta.createdAt, 'number');
+  assert.equal(w.server.read('rooms/1000/seats/s0'), 'hostA');
+  assert.equal(w.server.read('rooms/1000/members/hostA/name'), 'たろう');
+  assert.equal(host.storage.getItem(ROOM_STORAGE_KEY), '1000');
+  assert.equal(host.v.room.code, '1000');
+  assert.equal(host.v.room.hostId, 'hostA');
+  assert.equal(host.v.me, 'hostA');
+  assert.equal(host.v.pub, null);
+  // 9999 も範囲内
+  const h2 = w.player('hostB', { random: seq(forCode(9999)) });
+  assert.equal((await h2.net.createRoom({}, 'B')).code, '9999');
+});
+
+test('ルーム作成：既存コードと重なったら別のコードにする', async t => {
+  const w = makeWorld(t);
+  w.server.put('rooms/1234/meta', { hostUid: 'other', settings: { maxPlayers: 2 }, status: 'waiting', createdAt: 1 });
+  w.server.put('rooms/2345/members/x', { name: 'meta なしの残骸' });
+  const host = w.player('h', { random: seq(forCode(1234), forCode(1234), forCode(5678)) });
+  const r = await host.net.createRoom({}, 'H');
+  assert.equal(r.code, '5678');
+  assert.equal(w.server.read('rooms/1234/meta/hostUid'), 'other', '既存のルームは書きかえない');
+});
+
+test('参加：存在確認・コードの形・ニックネーム', async t => {
+  const w = makeWorld(t);
+  const { code } = await roomWith(w, ['h']);
+  const p = w.player('b');
+  assert.equal((await p.net.joinRoom('1111', 'B')).error, 'そのルームは見つかりません');
+  assert.equal((await p.net.joinRoom('0123', 'B')).error, 'そのルームは見つかりません');
+  assert.equal((await p.net.joinRoom('12a4', 'B')).error, 'そのルームは見つかりません');
+  assert.equal((await p.net.joinRoom(code, '')).error, 'ニックネームを入れてください');
+  assert.equal((await p.net.joinRoom(code, 'あいうえおかきくけこさ')).error, 'ニックネームは10文字までです');
+  assert.equal((await p.net.joinRoom(code, 'H')).error, '同じニックネームの人がいます');
+  assert.equal(p.v.room, null);
+  const ok = await p.net.joinRoom(code, 'あいうえおかきくけこ');
+  assert.equal(ok.ok, true);
+  await w.server.settle();
+  assert.deepEqual(p.v.room.members.map(m => [m.id, m.seat]), [['h', 0], ['b', 1]]);
+});
+
+test('定員：満員なら入れない（同時に入っても1人だけ）', async t => {
+  const w = makeWorld(t);
+  const { code } = await roomWith(w, ['h'], { maxPlayers: 2 });
+  const b = w.player('b'), c = w.player('c');
+  const [rb, rc] = await Promise.all([b.net.joinRoom(code, 'B'), c.net.joinRoom(code, 'C')]);
+  const oks = [rb, rc].filter(r => r.ok);
+  assert.equal(oks.length, 1, '1人だけ入れる');
+  assert.equal([rb, rc].find(r => !r.ok).error, '満員です');
+  await w.server.settle();
+  assert.equal(Object.keys(w.server.read(`rooms/${code}/members`)).length, 2);
+  assert.equal(w.server.read(`rooms/${code}/seats/s2`), null);
+  const d = w.player('d');
+  assert.equal((await d.net.joinRoom(code, 'D')).error, '満員です');
+});
+
+test('退室：待機中は席を空ける。ホストが出るとルームが閉じる', async t => {
+  const w = makeWorld(t);
+  const { code, host, others: [b, c] } = await roomWith(w, ['h', 'b', 'c']);
+  assert.equal((await b.net.leave()).ok, true);
+  await w.server.settle();
+  assert.equal(w.server.read(`rooms/${code}/members/b`), null);
+  assert.equal(w.server.read(`rooms/${code}/seats/s1`), null);
+  assert.equal(b.v.room, null);
+  assert.equal(b.storage.getItem(ROOM_STORAGE_KEY), null);
+  assert.deepEqual(host.v.room.members.map(m => m.id), ['h', 'c']);
+  // 空いた席に新しい人が入れる
+  const d = w.player('d');
+  assert.equal((await d.net.joinRoom(code, 'D')).ok, true);
+  await w.server.settle();
+  assert.equal(w.server.read(`rooms/${code}/seats/s1`), 'd');
+  // ホストが出る → ルームも枠も消え、ほかの人はトップへ
+  const slot = w.server.read(`rooms/${code}/meta/slot`);
+  assert.equal(w.server.read(`roomSlots/${slot}/code`), code);
+  await host.net.leave();
+  await w.server.settle();
+  assert.equal(w.server.read(`rooms/${code}`), null);
+  assert.equal(w.server.read(`roomSlots/${slot}`), null, '枠も空く');
+  assert.equal(c.v.room, null);
+  assert.equal(c.v.conn.message, ROOM_CLOSED_MESSAGE);
+  assert.equal(c.storage.getItem(ROOM_STORAGE_KEY), null);
+});
+
+// ---------- ルームの枠（同時に10個まで）と削除 ----------
+test('枠：作成で roomSlots に { code, hostUid, at } が入り、meta に slot が入る', async t => {
+  const w = makeWorld(t);
+  const { code, host } = await roomWith(w, ['h']);
+  const slot = w.server.read(`rooms/${code}/meta/slot`);
+  assert.match(slot, /^[0-9]$/);
+  const s = w.server.read(`roomSlots/${slot}`);
+  assert.equal(s.code, code);
+  assert.equal(s.hostUid, 'h');
+  assert.equal(typeof s.at, 'number');
+  assert.equal(Object.keys(w.server.read('roomSlots')).length, 1);
+  assert.equal(host.v.room.code, code);
+});
+
+test('枠：ルームは10個まで。11個目は「いっぱい」', async t => {
+  const w = makeWorld(t);
+  const hosts = [];
+  for (let i = 0; i < SLOT_COUNT; i++) {
+    const h = w.player(`host${i}`, { random: lcg(100 + i) });
+    const r = await h.net.createRoom({}, `H${i}`);
+    assert.equal(r.ok, true, r.error);
+    hosts.push({ h, code: r.code });
+  }
+  await w.server.settle();
+  const slots = w.server.read('roomSlots');
+  assert.equal(Object.keys(slots).length, SLOT_COUNT);
+  assert.equal(new Set(Object.values(slots).map(s => s.code)).size, SLOT_COUNT, 'コードは重ならない');
+  const x = w.player('x');
+  assert.deepEqual(await x.net.createRoom({}, 'X'), { ok: false, error: ROOMS_FULL_MESSAGE });
+  assert.equal(ROOMS_FULL_MESSAGE, 'いま使えるルームがいっぱいです。しばらくしてからもう一度試してください');
+  assert.equal(x.v.room, null);
+  // 確保済みの枠には、ほかの人は書けない（ルールのまね）
+  await assert.rejects(x.client.backend.set('roomSlots/0', { code: '1111', hostUid: 'x', at: { '.sv': 'timestamp' } }));
+  // 1つ閉じれば作れる
+  await hosts[3].h.net.leave();
+  await w.server.settle();
+  const r = await x.net.createRoom({}, 'X');
+  assert.equal(r.ok, true, r.error);
+});
+
+test('枠：期限切れ（4時間）の枠は再利用でき、古いルームは消える', async t => {
+  const w = makeWorld(t);
+  const hosts = [];
+  for (let i = 0; i < SLOT_COUNT; i++) {
+    const h = w.player(`host${i}`, { random: lcg(200 + i) });
+    const r = await h.net.createRoom({}, `H${i}`);
+    assert.equal(r.ok, true, r.error);
+    hosts.push({ h, code: r.code });
+  }
+  await w.server.settle();
+  // 1つだけ古くする（ホストが端末を閉じて削除しそこなった想定）
+  const stale = hosts[5];
+  const staleSlot = w.server.read(`rooms/${stale.code}/meta/slot`);
+  w.server.put(`roomSlots/${staleSlot}/at`, w.server.clock - SLOT_TTL_MS - 1);
+  // 期限前の枠は読めない・期限切れの枠だけ読める
+  const used = new Set(hosts.map(o => Number(o.code)));
+  const free = [8888, 7777, 6666, 5555].find(n => !used.has(n));
+  const x = w.player('x', { random: seq(forCode(free)) });
+  await x.net.ready;
+  await assert.rejects(x.client.backend.get(`roomSlots/${staleSlot === '0' ? '1' : '0'}`));
+  assert.equal((await x.client.backend.get(`roomSlots/${staleSlot}`)).code, stale.code);
+  const r = await x.net.createRoom({}, 'X');
+  assert.equal(r.ok, true, r.error);
+  await w.server.settle();
+  assert.equal(w.server.read(`rooms/${r.code}/meta/slot`), staleSlot, '期限切れの枠を引きつぐ');
+  assert.equal(w.server.read(`roomSlots/${staleSlot}/hostUid`), 'x');
+  assert.equal(w.server.read(`rooms/${stale.code}`), null, '古いルームは消える');
+  assert.equal(stale.h.v.room, null, '古いルームのホストもトップに戻る');
+  // ほかのルームはそのまま
+  for (const { code } of hosts.filter(o => o !== stale)) assert.ok(w.server.read(`rooms/${code}/meta`));
+  // 古いホストが今さら退室しても、新しい人の枠は消えない
+  await stale.h.net.leave();
+  assert.equal(w.server.read(`roomSlots/${staleSlot}/hostUid`), 'x');
+});
+
+test('削除：ほかの人は、枠がまだ指しているルームを消せない／指していなければ消せる（削除だけ）', async t => {
+  const w = makeWorld(t);
+  const { code, others: [b] } = await roomWith(w, ['h', 'b']);
+  await assert.rejects(b.client.backend.remove(`rooms/${code}`), '枠が指している間は消せない');
+  assert.ok(w.server.read(`rooms/${code}/meta`));
+  // 枠が別のルームを指すようになったら、だれでも消せる（ただし削除だけ）
+  const slot = w.server.read(`rooms/${code}/meta/slot`);
+  w.server.put(`roomSlots/${slot}/code`, '9999');
+  await assert.rejects(b.client.backend.set(`rooms/${code}`, { meta: { hostUid: 'b' } }), '上書きはできない');
+  await b.client.backend.remove(`rooms/${code}`);
+  assert.equal(w.server.read(`rooms/${code}`), null);
+});
+
+test('退室：ホスト以外の退室ではルームも枠も消えない（待機中・結果画面）', async t => {
+  const w = makeWorld(t);
+  const { code, host, others: [b, c], all } = await roomWith(w, ['h', 'b', 'c'], { maxPlayers: 3 });
+  const slot = w.server.read(`rooms/${code}/meta/slot`);
+  await c.net.leave();
+  await w.server.settle();
+  assert.ok(w.server.read(`rooms/${code}/meta`));
+  assert.equal(w.server.read(`roomSlots/${slot}/code`), code);
+  // 2人で最後まで遊んで、結果画面で b が退室
+  await host.net.startGame();
+  await w.server.settle();
+  const players = all.filter(p => p !== c);
+  for (let i = 0; i < 200 && host.v.pub.phase !== 'finished'; i++) {
+    const tp = byId(players, host.v.pub.turn);
+    const r = host.v.pub.phase === 'lastCall' ? await tp.net.pass() : await tp.net.play([tp.v.hand[0].id]);
+    assert.equal(r.ok, true, r.error);
+    await w.server.settle();
+  }
+  assert.equal(host.v.pub.phase, 'finished');
+  assert.equal((await b.net.leave()).ok, true);
+  await w.server.settle();
+  assert.ok(w.server.read(`rooms/${code}/meta`), 'ルームは残る');
+  assert.equal(w.server.read(`roomSlots/${slot}/code`), code, '枠も残る');
+  assert.equal(w.server.read(`rooms/${code}/members/b`), null, 'b だけ抜ける');
+  assert.equal(b.v.room, null);
+  assert.equal(host.v.room.status, 'finished');
+  // 結果画面でホストが退室 → ルームと枠が消える
+  assert.equal((await host.net.leave()).ok, true);
+  await w.server.settle();
+  assert.equal(w.server.read(`rooms/${code}`), null);
+  assert.equal(w.server.read(`roomSlots/${slot}`), null);
+});
+
+test('時刻：操作の at・meta の createdAt はサーバ時刻（serverTimestamp）で書く', async t => {
+  const w = makeWorld(t);
+  const { code, host, all } = await roomWith(w, ['h', 'b']);
+  const meta = w.server.read(`rooms/${code}/meta`);
+  // 偽の Firebase では、書き込んだ瞬間の clock に置きかわる。数値で、いまの clock 以下
+  assert.equal(typeof meta.createdAt, 'number');
+  assert.ok(meta.createdAt < w.server.clock);
+  await host.net.startGame();
+  await w.server.settle();
+  const sent = [];
+  for (const p of all) {
+    const orig = p.client.backend.set;
+    p.client.backend.set = (path, v) => { if (/\/actions\//.test(path)) sent.push(v); return orig(path, v); };
+  }
+  const tp = byId(all, host.v.pub.turn);
+  await tp.net.play([tp.v.hand[0].id]);
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0].at, { '.sv': 'timestamp' }, '端末の時計ではなくサーバ時刻のしるしで書く');
+});
+
+// ---------- ゲーム ----------
+test('開始と進行：操作は actions 経由でホストが処理し、結果が返る', async t => {
+  const w = makeWorld(t);
+  const { code, host, others, all } = await roomWith(w, ['h', 'b', 'c']);
+  const [b] = others;
+  assert.equal((await b.net.startGame()).error, '開始できるのはホストだけです');
+  assert.equal((await host.net.startGame()).ok, true);
+  await w.server.settle();
+  assert.equal(w.server.read(`rooms/${code}/meta/status`), 'playing');
+  assert.equal(w.server.read(`rooms/${code}/meta/gameNo`), 1);
+  let total = 0;
+  for (const p of all) {
+    assert.ok(p.v.pub, `${p.uid} に pub が届く`);
+    assert.equal(p.v.pub.phase, 'playing');
+    const ids = JSON.parse(w.server.read(`rooms/${code}/hands/${p.uid}`));
+    assert.deepEqual(p.v.hand.map(c => c.id).sort(), ids.slice().sort(), '自分の手札が届く');
+    total += ids.length;
+  }
+  assert.equal(total, 54);
+  // 参加後の入室は拒否
+  const d = w.player('d');
+  assert.equal((await d.net.joinRoom(code, 'D')).error, 'ゲームが始まっています');
+
+  // 手番でない人が出す → エラーが本人に返る
+  const turn = host.v.pub.turn;
+  const notTurn = all.find(p => p.uid !== turn);
+  const e = await notTurn.net.play([notTurn.v.hand[0].id]);
+  assert.deepEqual(e, { ok: false, error: 'あなたの番ではありません' });
+  // 手番の人が出す
+  const tp = byId(all, turn);
+  const card = tp.v.hand[0].id;
+  const before = tp.v.hand.length;
+  assert.deepEqual(await tp.net.play([card]), { ok: true });
+  await w.server.settle();
+  for (const p of all) {
+    assert.deepEqual(p.v.pub.field.cardIds, [card]);
+    assert.equal(p.v.pub.handCounts[turn], before - 1);
+  }
+  assert.equal(tp.v.hand.length, before - 1);
+  assert.equal(w.server.read(`rooms/${code}/actions`), null, '処理済みの操作は消える');
+  assert.equal(w.server.read(`rooms/${code}/results`), null, '返事は本人が読んで消す');
+  // hostState はホストの全状態
+  assert.equal(JSON.parse(w.server.read(`rooms/${code}/hostState`)).playCounter, 1);
+  // pub には他人の手札の中身も、出しの正否も載らない
+  const pubRaw = JSON.parse(w.server.read(`rooms/${code}/pub`));
+  assert.equal(pubRaw.hands, undefined);
+  assert.equal(pubRaw.lastPlay.legal, undefined);
+
+  // 他人の手札を一度も読まない／ホスト以外は hostState と actions を読まない
+  for (const p of [...all, d]) {
+    for (const { path } of p.client.readLog) {
+      const m = path.match(/\/hands\/([^/]+)/);
+      if (m) assert.equal(m[1], p.uid, `${p.uid} が ${path} を読んだ`);
+      if (/\/hands$/.test(path)) assert.fail(`${p.uid} が手札全体 ${path} を読んだ`);
+      if (p !== host) assert.ok(!/hostState|\/actions/.test(path), `${p.uid} が ${path} を読んだ`);
+    }
+  }
+});
+
+test('同時チャレンジ：サーバ時刻の早い1人だけが有効', async t => {
+  const w = makeWorld(t);
+  const { code, host, all } = await roomWith(w, ['h', 'b', 'c']);
+  await host.net.startGame();
+  await w.server.settle();
+  const turn = host.v.pub.turn;
+  const tp = byId(all, turn);
+  assert.equal((await tp.net.play([tp.v.hand[0].id])).ok, true);
+  await w.server.settle();
+  const playId = host.v.pub.lastPlay.playId;
+  const [early, late] = all.filter(p => p.uid !== turn);
+  // 届く順やキーの順ではなく、サーバ時刻 at の順で処理されることを確かめる
+  early.client.backend.pushKey = () => 'zzzz-early';
+  late.client.backend.pushKey = () => 'aaaa-late';
+  host.client.pause();
+  w.server.clock = 5000;
+  const pLate = late.net.challenge(playId);
+  await w.server.settle();
+  w.server.clock = 4000;
+  const pEarly = early.net.challenge(playId);
+  await w.server.settle();
+  const acts = w.server.read(`rooms/${code}/actions`);
+  assert.equal(acts[late.uid]['aaaa-late'].at, 5000);
+  assert.equal(acts[early.uid]['zzzz-early'].at, 4000);
+  host.client.resume();
+  const [rEarly, rLate] = await Promise.all([pEarly, pLate]);
+  assert.deepEqual(rEarly, { ok: true });
+  assert.deepEqual(rLate, { ok: false, error: 'この出しは判定済みです' });
+  await w.server.settle();
+  for (const p of all) assert.equal(p.v.pub.event.challenger, early.uid);
+});
+
+test('切断と再接続：connected が切りかわり、ホスト離脱中は操作を止める', async t => {
+  const w = makeWorld(t);
+  const { code, host, others: [b, c] } = await roomWith(w, ['h', 'b', 'c']);
+  await host.net.startGame();
+  await w.server.settle();
+  b.client.goOffline();
+  await w.server.settle();
+  assert.equal(w.server.read(`rooms/${code}/members/b/connected`), false);
+  assert.equal(host.v.room.members.find(m => m.id === 'b').connected, false);
+  b.client.goOnline();
+  await w.server.settle();
+  assert.equal(w.server.read(`rooms/${code}/members/b/connected`), true);
+  assert.equal(c.v.room.members.find(m => m.id === 'b').connected, true);
+  // ホストが切れたら、ほかの人の操作は送らずに止める
+  host.client.goOffline();
+  await w.server.settle();
+  assert.equal(c.v.room.members.find(m => m.id === 'h').connected, false);
+  assert.deepEqual(await c.net.pass(), { ok: false, error: 'ホストが再接続中です。少し待ってください' });
+  host.client.goOnline();
+  await w.server.settle();
+  assert.equal(c.v.room.members.find(m => m.id === 'h').connected, true);
+});
+
+test('リロード：保存したコードと同じ uid で同じ席に戻る', async t => {
+  const w = makeWorld(t);
+  const { code, host, others: [b] } = await roomWith(w, ['h', 'b', 'c']);
+  await host.net.startGame();
+  await w.server.settle();
+  const hand = b.v.hand.map(c => c.id);
+  b.net.dispose();
+  b.client.goOffline();
+  await w.server.settle();
+  const b2 = w.player('b', { storage: b.storage });
+  await b2.net.ready;
+  await w.server.settle();
+  assert.equal(b2.v.room.code, code);
+  assert.equal(b2.v.room.members.find(m => m.id === 'b').seat, 1);
+  assert.equal(b2.v.room.members.find(m => m.id === 'b').connected, true);
+  assert.deepEqual(b2.v.hand.map(c => c.id), hand);
+  assert.equal(b2.v.pub.phase, 'playing');
+  // 保存が消えていても、同じコードで入り直せば同じ席に戻る
+  const b3 = w.player('b');
+  const r = await b3.net.joinRoom(code, 'なんでも');
+  assert.deepEqual(r, { ok: true, myId: 'b', rejoined: true });
+  await w.server.settle();
+  assert.deepEqual(b3.v.hand.map(c => c.id), hand);
+  // 保存したルームがもう無ければ、トップに戻る
+  const st = memoryStorage({ [ROOM_STORAGE_KEY]: '7777' });
+  const x = w.player('x', { storage: st });
+  await x.net.ready;
+  assert.equal(x.v.room, null);
+  assert.equal(st.getItem(ROOM_STORAGE_KEY), null);
+});
+
+test('ホストのリロード：hostState から再開し、届いていた操作を処理する', async t => {
+  const w = makeWorld(t);
+  const { code, host, all } = await roomWith(w, ['h', 'b', 'c']);
+  await host.net.startGame();
+  await w.server.settle();
+  // ホストの画面が落ちる（まだ切断は検知されていない）
+  host.net.dispose();
+  const turn = host.v.pub.turn;
+  // ホスト以外の人が出す（その人の番なら成功、番でなければエラーが返る。どちらもホストの再開後に処理される）
+  const actor = all.find(p => p.uid === turn && p !== host) ?? all.find(p => p !== host);
+  const myTurn = actor.uid === turn;
+  const card = actor.v.hand[0].id;
+  const pending = actor.net.play([card]);
+  await w.server.settle();
+  assert.ok(w.server.read(`rooms/${code}/actions/${actor.uid}`), '操作はホストを待っている');
+  const h2 = w.player('h', { storage: host.storage, client: host.client });
+  assert.deepEqual(await pending, myTurn ? { ok: true } : { ok: false, error: 'あなたの番ではありません' });
+  await w.server.settle();
+  assert.equal(h2.v.room.hostId, 'h');
+  assert.equal(h2.v.pub.turn === undefined, false);
+  if (myTurn) {
+    assert.deepEqual(h2.v.pub.field.cardIds, [card]);
+    assert.equal(JSON.parse(w.server.read(`rooms/${code}/hostState`)).playCounter, 1);
+  }
+  // 再開したホストも続けて進行できる
+  const tp = h2.v.pub.turn === 'h' ? h2 : byId(all, h2.v.pub.turn);
+  assert.deepEqual(await tp.net.play([tp.v.hand[0].id]), { ok: true });
+});
+
+test('最後まで遊ぶ：結果・見逃された反則・もう一度', async t => {
+  const w = makeWorld(t);
+  const { code, host, others: [b], all } = await roomWith(w, ['h', 'b'], { maxPlayers: 2 });
+  await host.net.startGame();
+  await w.server.settle();
+  assert.equal(all.reduce((n, p) => n + p.v.hand.length, 0), 27);
+  for (let i = 0; i < 200 && host.v.pub.phase !== 'finished'; i++) {
+    const tp = byId(all, host.v.pub.turn);
+    // 反則でもかまわず、手札の先頭1枚を出す（だれもチャレンジしない）
+    const r = host.v.pub.phase === 'lastCall' ? await tp.net.pass() : await tp.net.play([tp.v.hand[0].id]);
+    assert.equal(r.ok, true, r.error);
+    await w.server.settle();
+  }
+  assert.equal(host.v.pub.phase, 'finished');
+  assert.equal(w.server.read(`rooms/${code}/meta/status`), 'finished');
+  assert.equal(b.v.pub.standings.length, 2);
+  assert.ok(Array.isArray(b.v.pub.missedFouls));
+  assert.ok(b.v.pub.missedFouls.length > 0, '反則が見逃されている');
+  // もう一度：ホストだけが始められる
+  assert.equal((await b.net.rematch()).ok, false);
+  assert.equal((await host.net.rematch()).ok, true);
+  await w.server.settle();
+  assert.equal(w.server.read(`rooms/${code}/meta/gameNo`), 2);
+  assert.equal(b.v.room.status, 'playing');
+  assert.equal(b.v.room.gameNo, 2);
+  assert.equal(b.v.pub.phase, 'playing');
+  assert.equal(b.v.pub.gameNo, 2);
+  assert.equal(all.reduce((n, p) => n + p.v.hand.length, 0), 27);
+  // meta だけ先に次のゲームになっても、前のゲームの pub は見せない
+  w.server.put(`rooms/${code}/meta/gameNo`, 3);
+  await w.server.settle();
+  assert.equal(b.v.pub, null);
+  assert.deepEqual(b.v.hand, []);
+});
+
+test('ゲーム中の退室：席は残り「再接続中」になる', async t => {
+  const w = makeWorld(t);
+  const { code, host, others: [b] } = await roomWith(w, ['h', 'b']);
+  await host.net.startGame();
+  await w.server.settle();
+  assert.equal((await b.net.leave()).ok, true);
+  await w.server.settle();
+  assert.equal(w.server.read(`rooms/${code}/members/b/connected`), false);
+  assert.equal(host.v.room.members.find(m => m.id === 'b').connected, false);
+  const b2 = w.player('b', { client: b.client });
+  assert.equal((await b2.net.joinRoom(code, 'B')).rejoined, true);
+  await w.server.settle();
+  assert.equal(host.v.room.members.find(m => m.id === 'b').connected, true);
+});

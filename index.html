@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<!-- CSP：読み込んでよい場所を限る（README「画面の安全対策」）。script の *.firebaseio.com などは、WebSocket が使えないときの Firebase の予備の通信（ロングポーリング）用 -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://www.gstatic.com https://*.firebaseio.com https://*.firebasedatabase.app; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://*.firebasedatabase.app wss://*.firebasedatabase.app wss://*.firebaseio.com; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>三角比大富豪</title>
+<!-- KaTeX 0.16.47（MIT）を vendor/katex に同梱。外部の配信元に頼らない -->
+<link rel="stylesheet" href="vendor/katex/katex.min.css">
+<link rel="stylesheet" href="style.css">
+<script src="vendor/katex/katex.min.js"></script>
+</head>
+<body>
+<div id="app"></div>
+<div id="overlay-root"></div>
+<script type="module" src="js/ui.js"></script>
+</body>
+</html>
