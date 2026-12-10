@@ -3,6 +3,8 @@
 // js/firebase-config.js があればオンライン（net.js・Firebase）、無ければローカル（local-net.js）で動く。
 import { createNet as createLocalNet } from './local-net.js';
 import { createNet as createOnlineNet } from './net.js';
+import { createSoloNet, soloGameSettings, clampOpponents, DEFAULT_PLAYER_NAME } from './solo-net.js';
+import { FOUL_OPTIONS, DEFAULT_FOUL_LEVEL, normalizeFoulLevel } from './cpu.js';
 import { createFirebaseBackend, isUsableConfig } from './firebase-backend.js';
 import { cardTex, cardValue, valueTex } from './cards.js';
 import { requirementText, MAX_PLAY } from './rules.js';
@@ -26,9 +28,11 @@ async function loadFirebaseConfig() {
 const startParams = new URLSearchParams(location.search);
 // デモ表示（?demo=）と ?local は、設定があってもローカルで動かす
 const firebaseConfig = startParams.has('demo') || startParams.has('local') ? null : await loadFirebaseConfig();
-const net = firebaseConfig ? createOnlineNet({ backend: createFirebaseBackend(firebaseConfig) }) : createLocalNet();
+const baseNet = firebaseConfig ? createOnlineNet({ backend: createFirebaseBackend(firebaseConfig) }) : createLocalNet();
+let net = baseNet;          // 1人用で遊んでいる間だけ、solo-net.js に差し替える
+let badge = null;
 if (net.kind === 'local') {
-  const badge = document.createElement('div');
+  badge = document.createElement('div');
   badge.className = 'mode-badge';
   badge.textContent = 'ローカルモード';
   document.body.appendChild(badge);
@@ -38,10 +42,12 @@ const overlayRoot = document.getElementById('overlay-root');
 
 let V = null; // 最新の view { room, me, pub, hand }
 const ui = {
-  screen: 'top',             // ルーム外の画面: top | setup | join | rules
+  screen: 'top',             // ルーム外の画面: top | setup | join | rules | solo
   forceJoin: false,          // （開発用）ルームがあっても参加画面を出す
   setup: { ...DEFAULT_SETTINGS },
   name: '',
+  soloName: DEFAULT_PLAYER_NAME,
+  solo: { opponents: 2, foul: DEFAULT_FOUL_LEVEL, hint: 'figure', zeroCut: true, revolution: true },  // 「ひとりで遊ぶ」の設定
   selected: new Set(),
   bubble: null,              // 公開カードの吹き出しを開いている席
   seenEventSeq: 0,
@@ -74,6 +80,12 @@ const onoff = b => (b ? 'オン' : 'オフ');
 const nameOf = id => V?.room?.members.find(m => m.id === id)?.name ?? arr(V?.pub?.seats).find(p => p?.id === id)?.name ?? '？';
 /** （オンライン）切断中の参加者か */
 const isOffline = id => V?.room?.members.find(m => m.id === id)?.connected === false;
+/** 1人用で遊んでいるか */
+const isSolo = () => net.kind === 'solo';
+/** 1人用の CPU の席の印（決まった HTML か空） */
+const cpuTag = id => (V?.room?.members.find(m => m.id === id)?.cpu === true ? '<span class="cpu-tag">CPU</span>' : '');
+const endLabel = () => (isSolo() ? 'やめる' : 'ゲームを終了する');
+const leaveLabel = () => (isSolo() ? 'トップへ戻る' : '退室');
 const offlineTag = id => (isOffline(id) ? '<span class="offline-tag">再接続中</span>' : '');
 
 let toastTimer = null;
@@ -139,7 +151,7 @@ function cardHtml(c, { selectable = false, selected = false, revealed = false, s
 
 // ---------- 画面の選択 ----------
 function currentScreen() {
-  if (!V?.room) return ['top', 'setup', 'join', 'rules'].includes(ui.screen) ? ui.screen : 'top';
+  if (!V?.room) return ['top', 'setup', 'join', 'rules', 'solo'].includes(ui.screen) ? ui.screen : 'top';
   if (V.room.status === 'waiting') return ui.forceJoin ? 'join' : 'wait';
   if (!V.pub) return 'wait';
   if (V.pub.phase === 'finished') return 'result';
@@ -154,14 +166,15 @@ function topHtml() {
     <div class="stack">
       <button class="btn primary big" data-act="go" data-to="setup">ルームを作る</button>
       <button class="btn big" data-act="go" data-to="join">ルームに入る</button>
+      <button class="btn big" data-act="go" data-to="solo">ひとりで遊ぶ</button>
       <button class="btn big" data-act="go" data-to="rules">ルール説明</button>
     </div>
   </main>`;
 }
 
-function segHtml(key, options, cur, disabledFn = () => false, extraFn = () => '') {
+function segHtml(key, options, cur, disabledFn = () => false, extraFn = () => '', act = 'set') {
   return `<div class="seg">${options.map(([v, label]) =>
-    `<button data-act="set" data-key="${key}" data-val="${v}" class="${String(cur) === String(v) ? 'on' : ''}" ${disabledFn(v) ? 'disabled' : ''}>${label}${extraFn(v)}</button>`).join('')}</div>`;
+    `<button data-act="${act}" data-key="${key}" data-val="${v}" class="${String(cur) === String(v) ? 'on' : ''}" ${disabledFn(v) ? 'disabled' : ''}>${label}${extraFn(v)}</button>`).join('')}</div>`;
 }
 
 function setupHtml() {
@@ -188,6 +201,42 @@ function setupHtml() {
     <div class="row-btns">
       <button class="btn" data-act="go" data-to="top">戻る</button>
       <button class="btn primary big" data-act="create">ルームを作る</button>
+    </div>
+  </main>`;
+}
+
+/** 「ひとりで遊ぶ」の設定画面（ルーム設定画面と同じ部品） */
+function soloSetupHtml() {
+  const so = ui.solo;
+  const gs = soloGameSettings(so);
+  const total = gs.maxPlayers;
+  const deck = gs.deckSize;
+  const sg = (key, options, cur) => segHtml(key, options, cur, () => false, () => '', 'set-solo');
+  return `<main class="lobby">
+    <h2>ひとりで遊ぶ</h2>
+    <div class="panel">
+      <div class="setting"><span class="label">ニックネーム</span>
+        <input class="text-input" id="solo-name" maxlength="10" placeholder="なまえ" value="${esc(ui.soloName)}"></div>
+      <div class="setting"><span class="label">対戦相手の人数</span>
+        <div>${sg('opponents', [[1, '1人'], [2, '2人'], [3, '3人'], [4, '4人']], so.opponents)}
+        <p class="note">あなたを入れて合計 ${num(total)}人</p></div></div>
+      <div class="setting"><span class="label">カードの枚数</span>
+        <div>${segHtml('deckSize', [[27, '27枚'], [54, '54枚']], deck, v => v !== deck, v => (v === deck ? '<span class="tag-rec">自動</span>' : ''))}
+        <p class="note">人数で自動：2〜3人は27枚、4〜5人は54枚</p></div></div>
+      <div class="setting"><span class="label">ヒント</span>
+        ${sg('hint', [['none', 'なし'], ['figure', '図'], ['value', '値']], so.hint)}</div>
+      <div class="setting"><span class="label">0切り</span>
+        ${sg('zeroCut', [[true, 'オン'], [false, 'オフ']], so.zeroCut)}</div>
+      <div class="setting"><span class="label">革命</span>
+        <div>${sg('revolution', [[true, 'オン'], [false, 'オフ']], so.revolution)}
+        <p class="note">0の4枚出しは、0切りと革命が両方オンなら革命が優先</p></div></div>
+      <div class="setting"><span class="label">CPU の反則</span>
+        <div>${sg('foul', FOUL_OPTIONS, so.foul)}
+        <p class="note">CPU がわざと出せない組を出す回数の目安。気づいたらチャレンジ！</p></div></div>
+    </div>
+    <div class="row-btns">
+      <button class="btn" data-act="go" data-to="top">戻る</button>
+      <button class="btn primary big" data-act="solo-start">はじめる</button>
     </div>
   </main>`;
 }
@@ -320,7 +369,7 @@ function gameHtml() {
     const bubble = ui.bubble === id
       ? `<div class="bubble">${rv.length ? rv.map(c => cardHtml(c, { revealed: true })).join('') : '<span class="empty-msg">公開カードはありません</span>'}</div>` : '';
     return `<div class="${cls}">
-      <div class="nm">${esc(nameOf(id))}</div>
+      <div class="nm">${esc(nameOf(id))}${cpuTag(id)}</div>
       <div class="info">
         ${done ? `<span>上がり（${num(place)}位）</span>` : `<span>残り ${num(handCounts[id])}枚</span>`}
         <button class="badge ${rv.length ? 'has' : ''}" data-act="bubble" data-id="${esc(id)}">公開 ${num(rv.length)}</button>
@@ -376,7 +425,7 @@ function gameHtml() {
       <span>${meDone ? `上がり（${num(finished.indexOf(me) + 1)}位）` : `残り ${num(hand.length)}枚`}</span>
       <span class="pub-count ${myRevealed.size ? '' : 'zero'}">公開 ${num(myRevealed.size)}</span>
       ${skip[me] ? '<span>次の手番は1回休み</span>' : ''}
-      ${V.room && V.room.hostId === me ? '<button class="btn small end-game" data-act="end-game">ゲームを終了する</button>' : ''}
+      ${V.room && V.room.hostId === me ? `<button class="btn small end-game" data-act="end-game">${endLabel()}</button>` : ''}
     </div>
     <div class="hand-row">
       <div class="hand">${handHtml}</div>
@@ -407,7 +456,7 @@ function resultHtml() {
     <div class="panel"><h3 style="margin:0 0 10px">見逃された反則</h3>${fouls}</div>
     <div class="row-btns">
       <button class="btn primary big" data-act="rematch">もう一度</button>
-      <button class="btn" data-act="leave">退室</button>
+      <button class="btn" data-act="leave">${leaveLabel()}</button>
     </div>
     ${devBarHtml()}
   </main>`;
@@ -445,6 +494,16 @@ function confirmCloseHtml() {
 
 /** ホストの「ゲームを終了する」：途中で打ち切って待機室に戻すかの確認 */
 function confirmEndHtml() {
+  if (isSolo()) {
+    return `<div class="overlay"><div class="dialog">
+    <h2 style="margin:0">ひとりで遊ぶのをやめますか？</h2>
+    <p style="margin:0;font-weight:700">いまのゲームは終わり、トップに戻ります。</p>
+    <div class="row-btns">
+      <button class="btn" data-act="end-cancel">つづける</button>
+      <button class="btn primary" data-act="end-ok">トップに戻る</button>
+    </div>
+  </div></div>`;
+  }
   return `<div class="overlay"><div class="dialog">
     <h2 style="margin:0">ゲームを終了しますか？</h2>
     <p style="margin:0;font-weight:700">途中で打ち切って、全員が待機室に戻ります。ルームは残ります。</p>
@@ -505,7 +564,7 @@ let hostKey = '';   // 画面に出しているホスト不在の状態（変わ
 const hostKeyOf = st => (st.gone ? (st.canDelete ? 'gone-delete' : 'gone') : '');
 function render() {
   const scr = currentScreen();
-  const html = { top: topHtml, setup: setupHtml, join: joinHtml, rules: rulesHtml, wait: waitHtml, game: gameHtml, result: resultHtml }[scr]();
+  const html = { top: topHtml, setup: setupHtml, solo: soloSetupHtml, join: joinHtml, rules: rulesHtml, wait: waitHtml, game: gameHtml, result: resultHtml }[scr]();
   const host = hostState();
   hostKey = hostKeyOf(host);
   app.innerHTML = html + hostBarHtml();
@@ -583,7 +642,7 @@ function fitFaces() {
 }
 
 // ---------- 状態の受け取り ----------
-net.subscribe(v => {
+function onView(v) {
   const prevMe = V?.me;
   const hadRoom = !!V?.room;
   V = v;
@@ -623,7 +682,27 @@ net.subscribe(v => {
   }
   if (!v.room) { ui.judge = null; ui.cover = null; }
   render();
-});
+}
+let unsubscribe = net.subscribe(onView);
+
+/** 通信アダプタを差し替える（1人用の開始と終了。ゲームの画面の状態は初期化する） */
+function switchNet(next) {
+  unsubscribe();
+  net = next;
+  V = null;
+  ui.seenEventSeq = 0; ui.seenNoticeSeq = 0; ui.judge = null; ui.gameNo = null;
+  ui.selected.clear(); ui.bubble = null;
+  ui.confirmEnd = false; ui.confirmClose = false;
+  if (badge) badge.hidden = isSolo();
+  unsubscribe = net.subscribe(onView);
+}
+
+/** 1人用をやめてトップへ戻る（通信アダプタを元に戻す） */
+async function exitSolo() {
+  await net.leave();
+  ui.screen = 'top';
+  switchNet(baseNet);
+}
 
 // ---------- 操作 ----------
 document.addEventListener('click', async e => {
@@ -654,6 +733,26 @@ document.addEventListener('click', async e => {
       render();
       break;
     }
+    case 'set-solo': {
+      const key = el.dataset.key;
+      const val = el.dataset.val;
+      const so = { ...ui.solo };
+      if (key === 'opponents') so.opponents = clampOpponents(val);
+      else if (key === 'zeroCut' || key === 'revolution') so[key] = val === 'true';
+      else if (key === 'hint') so.hint = soloGameSettings({ hint: val }).hint;
+      else if (key === 'foul') so.foul = normalizeFoulLevel(val);
+      ui.solo = so;
+      render();
+      break;
+    }
+    case 'solo-start': {
+      const name = (document.getElementById('solo-name')?.value || '').trim() || DEFAULT_PLAYER_NAME;
+      ui.soloName = name;
+      const solo = createSoloNet();
+      switchNet(solo);
+      await call(solo.start({ name, ...ui.solo }));
+      break;
+    }
     case 'create': {
       const name = (document.getElementById('host-name')?.value || '').trim();
       if (!name) { toast('ニックネームを入れてください', 'error'); return; }
@@ -677,6 +776,7 @@ document.addEventListener('click', async e => {
       break;
     case 'start': await call(net.startGame()); break;
     case 'leave':
+      if (isSolo()) { await exitSolo(); break; }
       // ホストの退室はルームの削除になるので、先に確認する。ホスト以外はその人だけ退室
       if (V?.room && V.room.hostId === V.me) { ui.confirmClose = true; render(); break; }
       ui.screen = 'top'; ui.judge = null; await call(net.leave());
@@ -686,6 +786,7 @@ document.addEventListener('click', async e => {
     case 'end-game': ui.confirmEnd = true; render(); break;
     case 'end-cancel': ui.confirmEnd = false; render(); break;
     case 'end-ok':
+      if (isSolo()) { await exitSolo(); break; }
       ui.confirmEnd = false; ui.judge = null; ui.seenEventSeq = 0; ui.seenNoticeSeq = 0; ui.selected.clear(); ui.bubble = null;
       await call(net.endGame());
       render();
@@ -734,6 +835,7 @@ document.addEventListener('change', e => {
 document.addEventListener('input', e => {
   const t = e.target;
   if (t.id === 'host-name' || t.id === 'join-name') ui.name = t.value;
+  if (t.id === 'solo-name') ui.soloName = t.value;
   if (t.classList.contains('code-box')) {
     t.value = t.value.replace(/\D/g, '').slice(-1);
     // 描き直されても入れた数字が消えないよう、箱の中身を覚えておく
@@ -810,7 +912,7 @@ if (roomParam && !demo && !V?.room) {
   render();
 }
 if (demo) {
-  if (['top', 'setup', 'join', 'rules'].includes(demo)) { ui.screen = demo; render(); }
+  if (['top', 'setup', 'join', 'rules', 'solo'].includes(demo)) { ui.screen = demo; render(); }
   else {
     const d = buildDemo(demo, { hint: params.get('hint') });
     if (d) {

@@ -326,6 +326,12 @@ button { font: inherit; color: inherit; }
   padding: 0 .6em; font-size: .75rem; font-weight: 800;
 }
 .seat.offline { border-style: dashed; }
+/* 1人用：CPU の席の印（名前の横の小さなタグ） */
+.cpu-tag {
+  display: inline-block; margin-left: .4em; vertical-align: middle;
+  background: var(--gray); color: var(--navy); border: 2px solid var(--navy); border-radius: 999px;
+  padding: 0 .5em; font-size: .7rem; font-weight: 800; line-height: 1.4;
+}
 /* 開発用バーがある画面では、札はバーの中の文言で示す（ボタンに重ならないように） */
 body:has(.devbar) .mode-badge { display: none; }
 

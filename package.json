@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test tests/rules.test.js tests/net.test.js tests/database-rules.test.js tests/ui-safety.test.js tests/join-link.test.js tests/qr.test.js",
+    "test": "node --test tests/rules.test.js tests/net.test.js tests/database-rules.test.js tests/ui-safety.test.js tests/join-link.test.js tests/qr.test.js tests/cpu.test.js tests/solo.test.js",
     "serve": "node serve.mjs"
   }
 }

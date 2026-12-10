@@ -135,6 +135,17 @@ const REVIEWED = {
   "segHtml('hint', [['none', 'なし'], ['figure', '図'], ['value', '値']], s.hint)": '決まった選択肢',
   "segHtml('zeroCut', [[true, 'オン'], [false, 'オフ']], s.zeroCut)": '決まった選択肢',
   "segHtml('revolution', [[true, 'オン'], [false, 'オフ']], s.revolution)": '決まった選択肢',
+  // ---- 1人用の設定画面・表示：このアプリの決まった選択肢と、決まった文字列 ----
+  act: 'segHtml の data-act（呼び出し側が決めた操作名 "set" か "set-solo"）',
+  "sg('opponents', [[1, '1人'], [2, '2人'], [3, '3人'], [4, '4人']], so.opponents)": '決まった選択肢',
+  "segHtml('deckSize', [[27, '27枚'], [54, '54枚']], deck, v => v !== deck, v => (v === deck ? '<span class=\"tag-rec\">自動</span>' : ''))": '決まった選択肢（枚数は人数から自動）',
+  "sg('hint', [['none', 'なし'], ['figure', '図'], ['value', '値']], so.hint)": '決まった選択肢',
+  "sg('zeroCut', [[true, 'オン'], [false, 'オフ']], so.zeroCut)": '決まった選択肢',
+  "sg('revolution', [[true, 'オン'], [false, 'オフ']], so.revolution)": '決まった選択肢',
+  "sg('foul', FOUL_OPTIONS, so.foul)": 'cpu.js の決まった選択肢（なし／ときどき／よく）',
+  'cpuTag(id)': '決まった HTML か空（members の cpu が true のときだけ「CPU」）',
+  'endLabel()': '「やめる」か「ゲームを終了する」',
+  'leaveLabel()': '「トップへ戻る」か「退室」',
   i: '数（0〜3）', "[0, 1, 2, 3].map(i => `…`).join('')": '決まった入力欄',
   // ---- 決まった文字列を返す小さな関数 ----
   'onoff(s.zeroCut)': '「オン」「オフ」', 'onoff(s.revolution)': '「オン」「オフ」', 'onoff(st.zeroCut)': '「オン」「オフ」',
