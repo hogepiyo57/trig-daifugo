@@ -454,9 +454,9 @@ export function createNet({ backend, storage = defaultStorage(), random = Math.r
       if (!nm) return ng('ニックネームを入れてください');
       if (nm.length > NAME_MAX) return ng(`ニックネームは${NAME_MAX}文字までです`);
       if (code) await api.leave();
-      // ルールで決めた5項目だけを置く（余分なキーはルールで拒否されるため）
+      // ルールで決めた4項目だけを置く（余分なキーはルールで拒否されるため）
       const n = normalizeSettings(settings);
-      const st = { maxPlayers: n.maxPlayers, deckSize: n.deckSize, hint: n.hint, zeroCut: n.zeroCut, revolution: n.revolution };
+      const st = { maxPlayers: n.maxPlayers, deckSize: n.deckSize, hint: n.hint, revolution: n.revolution };
       const newCode = () => String(1000 + Math.floor(random() * 9000));
       const slotValue = cand => ({ code: cand, hostUid: me, at: fb.serverTimestamp() });
 

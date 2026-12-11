@@ -11,7 +11,7 @@ export const TITLES = {
   5: ['大富豪', '富豪', '平民', '貧民', '大貧民'],
 };
 
-export const DEFAULT_SETTINGS = { maxPlayers: 4, deckSize: 54, hint: 'figure', zeroCut: true, revolution: true };
+export const DEFAULT_SETTINGS = { maxPlayers: 4, deckSize: 54, hint: 'figure', revolution: true };
 
 /** 人数上限に対するおすすめのデッキ */
 export const recommendedDeck = maxPlayers => (maxPlayers <= 3 ? 27 : 54);
@@ -22,7 +22,7 @@ export function normalizeSettings(s = {}) {
   out.maxPlayers = Math.max(2, Math.min(5, Number(out.maxPlayers) || 4));
   out.deckSize = recommendedDeck(out.maxPlayers);
   if (!['none', 'figure', 'value'].includes(out.hint)) out.hint = 'figure';
-  out.zeroCut = !!out.zeroCut;
+  delete out.zeroCut;   // 0切りは廃止。古い設定に入っていても無視する
   out.revolution = !!out.revolution;
   return out;
 }
@@ -168,6 +168,9 @@ function doPlay(s, pid, cardIds) {
   if (!Array.isArray(cardIds) || cardIds.length < 1) return 'カードを選んでください';
   if (cardIds.length > MAX_PLAY) return `一度に出せるのは${MAX_PLAY}枚までです`;
   if (new Set(cardIds).size !== cardIds.length) return '同じカードが重なっています';
+  // 場があるときは、場と同じ枚数だけ出せる（反則ではなく、そもそも出せない）
+  const need = Number(s.field?.count) || 0;
+  if (s.field && cardIds.length !== need) return `場と同じ枚数（${need}枚）だけ出せます`;
   const hand = s.hands[pid];
   if (!cardIds.every(id => hand.includes(id))) return '手札にないカードです';
 
@@ -188,8 +191,7 @@ function doPlay(s, pid, cardIds) {
   s.field = { cardIds: cardIds.slice(), count: ev.count, rank: ev.rank, allJoker: ev.allJoker, by: pid, playId };
   s.lastPlayerId = pid;
   const flip = s.settings.revolution && ev.sameValue && ev.count >= 4;
-  const zeroCut = s.settings.zeroCut && ev.isZero;
-  s.lastPlay = { playId, by: pid, cardIds: cardIds.slice(), legal: j.legal, reason: j.reason, status: 'open', snapshot, effects: { revolution: flip, zeroCut } };
+  s.lastPlay = { playId, by: pid, cardIds: cardIds.slice(), legal: j.legal, reason: j.reason, status: 'open', snapshot, effects: { revolution: flip } };
 
   if (s.hands[pid].length === 0) s.finished.push(pid);
 
@@ -197,20 +199,7 @@ function doPlay(s, pid, cardIds) {
     s.revolution = !s.revolution;
     setNotice(s, { type: 'revolution', text: s.revolution ? '革命！ 強さが逆になりました' : '革命返し！ 強さが元に戻りました' });
   }
-  if (zeroCut) {
-    clearField(s);
-    if (!flip) setNotice(s, { type: 'zeroCut', text: '0切り！ 場が流れました' });
-    else setNotice(s, { type: 'revolution', text: `${s.revolution ? '革命' : '革命返し'}（0の4枚出し）。場も流れました` });
-    s.turn = pid;
-    if (!isActive(s, pid)) advance(s, pid);
-    else if (s.skip[pid]) {
-      delete s.skip[pid];
-      setNotice(s, { type: 'skip', who: pid, text: `${nameOf(s, pid)}は1回休み` });
-      advance(s, pid);
-    }
-  } else {
-    advance(s, pid);
-  }
+  advance(s, pid);
   checkEnd(s);
   return null;
 }
@@ -247,7 +236,7 @@ function doChallenge(s, pid, playId) {
   lp.status = 'judged';
 
   if (success) {
-    // 出す前の状態に戻す（0切り・革命の効果も取り消す）
+    // 出す前の状態に戻す（革命の効果も取り消す）
     s.field = snap.field;
     s.revolution = snap.revolution;
     s.passed = snap.passed;

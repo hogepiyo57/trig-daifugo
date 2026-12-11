@@ -122,8 +122,8 @@ const REVIEWED = {
   'tex(cardTex(c))': 'カードから作った TeX',
   val: '上の値の表示',
   "rv.length ? rv.map(c => cardHtml(c, { revealed: true })).join('') : '<span class=\"empty-msg\">公開カードはありません</span>'": 'safeCards を通したカード',
-  "safeCards(pub.field.cardIds).map(c => cardHtml(c)).join('')": 'safeCards を通したカード',
-  "safeCards(lp.cardIds).map(c => cardHtml(c)).join('')": 'safeCards を通したカード',
+  "safeCards(pub.field.cardIds).map(c => cardHtml(c, { showValue: st.hint === 'value' })).join('')": 'safeCards を通したカード（ヒント「値」のときだけ値も出す。値は cardHtml の中で tex(valueTex(cardValue(c))) に作り直す）',
+  "safeCards(lp.cardIds).map(c => cardHtml(c, { showValue: st.hint === 'value' })).join('')": '同上（場が流れた直後の、薄く出すカード）',
   handHtml: '自分の手札（net.js で safeCard を通したID）',
   "unitCircleSvg(null, { plain: true }).replace('<svg ', '<svg class=\"bg-circle\" ')": '決まった SVG',
   'unitCircleSvg(c)': 'safeCard を通したカードの SVG',
@@ -133,14 +133,12 @@ const REVIEWED = {
   "segHtml('maxPlayers', [[2, '2人'], [3, '3人'], [4, '4人'], [5, '5人']], s.maxPlayers)": '決まった選択肢',
   "segHtml('deckSize', [[27, '27枚'], [54, '54枚']], s.deckSize, v => v !== rec, v => (v === rec ? '<span class=\"tag-rec\">自動</span>' : ''))": '決まった選択肢',
   "segHtml('hint', [['none', 'なし'], ['figure', '図'], ['value', '値']], s.hint)": '決まった選択肢',
-  "segHtml('zeroCut', [[true, 'オン'], [false, 'オフ']], s.zeroCut)": '決まった選択肢',
   "segHtml('revolution', [[true, 'オン'], [false, 'オフ']], s.revolution)": '決まった選択肢',
   // ---- 1人用の設定画面・表示：このアプリの決まった選択肢と、決まった文字列 ----
   act: 'segHtml の data-act（呼び出し側が決めた操作名 "set" か "set-solo"）',
   "sg('opponents', [[1, '1人'], [2, '2人'], [3, '3人'], [4, '4人']], so.opponents)": '決まった選択肢',
   "segHtml('deckSize', [[27, '27枚'], [54, '54枚']], deck, v => v !== deck, v => (v === deck ? '<span class=\"tag-rec\">自動</span>' : ''))": '決まった選択肢（枚数は人数から自動）',
   "sg('hint', [['none', 'なし'], ['figure', '図'], ['value', '値']], so.hint)": '決まった選択肢',
-  "sg('zeroCut', [[true, 'オン'], [false, 'オフ']], so.zeroCut)": '決まった選択肢',
   "sg('revolution', [[true, 'オン'], [false, 'オフ']], so.revolution)": '決まった選択肢',
   "sg('foul', FOUL_OPTIONS, so.foul)": 'cpu.js の決まった選択肢（なし／ときどき／よく）',
   'cpuTag(id)': '決まった HTML か空（members の cpu が true のときだけ「CPU」）',
@@ -148,7 +146,7 @@ const REVIEWED = {
   'leaveLabel()': '「トップへ戻る」か「退室」',
   i: '数（0〜3）', "[0, 1, 2, 3].map(i => `…`).join('')": '決まった入力欄',
   // ---- 決まった文字列を返す小さな関数 ----
-  'onoff(s.zeroCut)': '「オン」「オフ」', 'onoff(s.revolution)': '「オン」「オフ」', 'onoff(st.zeroCut)': '「オン」「オフ」',
+  'onoff(s.revolution)': '「オン」「オフ」',
   'offlineTag(m.id)': '決まった HTML か空', 'offlineTag(id)': '決まった HTML か空',
   // ---- 中身を esc / num で作った HTML をつなぐだけの変数・関数 ----
   'summaryText(r.settings)': '中で num / esc を通す',
@@ -172,7 +170,6 @@ const REVIEWED = {
   "tex('0^\\\\circ')": '決まった TeX', "tex('180^\\\\circ')": '決まった TeX', "tex('\\\\sin, \\\\cos, \\\\tan')": '決まった TeX',
   "tex('\\\\tan 90^\\\\circ')": '決まった TeX', "tex('\\\\tan 120^\\\\circ = -\\\\sqrt{3}')": '決まった TeX',
   "tex('\\\\tan 60^\\\\circ = \\\\sqrt{3}')": '決まった TeX', "tex('\\\\sin 30^\\\\circ = \\\\cos 60^\\\\circ = \\\\frac{1}{2}')": '決まった TeX',
-  "tex('0')": '決まった TeX',
   // ---- innerHTML 以外（className・style・セレクタ・トーストの文） ----
   kind: 'toast の className（net.js が決める "error" か空）',
   cw: 'style の数', 'cw * 104 / 72': 'style の数', 'cw * 22 / 72': 'style の数',
@@ -210,6 +207,12 @@ test('ui.js：ネットから来る値の主な箇所は esc / num / safeCards �
   // ネットから来た TeX をそのまま tex() に渡していない
   assert.ok(!/tex\(\s*l\.tex\s*\)/.test(uiSrc), 'l.tex を tex() に渡している');
   assert.ok(!/\.lines\b/.test(uiSrc), 'pub の lines を使っている');
+});
+
+test('ui.js：0切りは削除済み／場のカードにも値ヒントを出す／出すボタンは枚数が合うときだけ', () => {
+  assert.ok(!/zeroCut|0切り/.test(uiSrc), 'ui.js に 0切りが残っている');
+  assert.equal((uiSrc.match(/showValue: st\.hint === 'value'/g) || []).length, 3, '手札と場の2か所（出した札・流れた直後の札）にヒント「値」');
+  assert.match(uiSrc, /canPlay = myTurn && pub\.phase === 'playing' && n > 0 && \(!pub\.field \|\| n === num\(pub\.field\.count\)\)/);
 });
 
 test('ui.js：HTML を入れる場所は innerHTML の3か所だけ。eval などは使わない', () => {

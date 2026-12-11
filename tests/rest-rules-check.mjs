@@ -113,11 +113,16 @@ try {
 
   // 2. ルーム作成
   section = '2 作成';
-  const settings = { maxPlayers: 3, deckSize: 27, hint: 'figure', zeroCut: true, revolution: true };
+  const settings = { maxPlayers: 3, deckSize: 27, hint: 'figure', revolution: true };
   const meta = { hostUid: A.uid, settings, status: 'waiting', createdAt: SV, gameNo: 0, slot: slotA };
   expect('meta の作成時刻を過去にする（createdAt=1）', false, await put(A, `rooms/${code}/meta`, { ...meta, createdAt: 1 }));
   expect('枠と違う slot で作る', false, await put(A, `rooms/${code}/meta`, { ...meta, slot: slotA === '9' ? '8' : '9' }));
-  expect('ホスト(A)がルームを作る（サーバ時刻）', true, await put(A, `rooms/${code}/meta`, meta));
+  // 0切りは廃止。zeroCut は任意の項目として残してある（キャッシュに残った古い版のクライアントが部屋を作れるように）
+  expect('zeroCut が真偽値でない（"はい"）', false, await put(A, `rooms/${code}/meta`, { ...meta, settings: { ...settings, zeroCut: 'はい' } }));
+  expect('知らない項目（extra）を設定に入れる', false, await put(A, `rooms/${code}/meta`, { ...meta, settings: { ...settings, extra: true } }));
+  expect('古い版（zeroCut あり）の設定でも部屋が作れる', true, await put(A, `rooms/${code}/meta`, { ...meta, settings: { ...settings, zeroCut: true } }));
+  expect('（作り直すため）ホスト(A)が自分の部屋を消す', true, await del(A, `rooms/${code}`));
+  expect('ホスト(A)がルームを作る（サーバ時刻・zeroCut なし）', true, await put(A, `rooms/${code}/meta`, meta));
   cleanup.push([A, `rooms/${code}`]);
   expect('既存コードへの上書き（B）', false, await put(B, `rooms/${code}/meta`, { ...meta, hostUid: B.uid }));
   // C が自分の枠を取って、ホストを A と偽って別のルームを作ろうとする
@@ -201,7 +206,7 @@ try {
   //    新しいルームを作り直して確かめる（途中で61秒待つ）。「ちょうど60秒」は実際の通信では測れないので、シミュレータ（npm test）で確かめている
   section = '9 打ち切りとホスト不在';
   const code4 = String(Number(code3) > 9000 ? Number(code3) - 7 : Number(code3) + 7);
-  const settings4 = { maxPlayers: 3, deckSize: 27, hint: 'none', zeroCut: true, revolution: true };
+  const settings4 = { maxPlayers: 3, deckSize: 27, hint: 'none', revolution: true };
   const meta4 = { hostUid: A.uid, settings: settings4, status: 'waiting', createdAt: SV, gameNo: 0, slot: slotA };
   const r4 = await put(A, `roomSlots/${slotA}`, { code: code4, hostUid: A.uid, at: SV });
   if (!r4.ok || !(await put(A, `rooms/${code4}/meta`, meta4)).ok) throw new Error('9 用のルームを作れませんでした');

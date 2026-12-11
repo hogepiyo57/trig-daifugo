@@ -56,6 +56,7 @@ export function legalPlays(handIds, field, revolution = false) {
   const plays = [];
   const tryAdd = cards => {
     if (cards.length < 1 || cards.length > MAX_PLAY) return;
+    if (field && cards.length !== field.count) return;   // 場と同じ枚数だけ出せる
     if (!judgePlay(field, cards, { revolution }).legal) return;
     const ev = evaluatePlay(cards, revolution);
     plays.push({
@@ -80,20 +81,32 @@ export function weakestPlay(plays) {
 
 /**
  * わざと出す反則の候補（rules.js の judgePlay が反則と判定するものだけ）。
- * 値のそろっていない2枚、場と枚数の違う組、場より弱い組など。
+ * 値のそろっていない2枚、場より弱い組。場があるときは、場と同じ枚数の組だけを作る
+ * （枚数違いは出せないので、反則の候補にしない）。
  * @returns {string[][]} カードIDの配列の一覧
  */
 export function foulPlays(handIds, field, revolution = false) {
-  const { byRank } = splitHand(handIds);
+  const { cards: all, byRank } = splitHand(handIds);
+  const size = field ? field.count : null;   // 場があるときは、この枚数の組だけ
   const candidates = [];
+  // 値のそろっていない組：違う値のカード2枚を核に、残りは手札のほかのカードで埋める
+  const mixedSize = size ?? 2;
   const firsts = [...byRank.values()].map(cs => cs[0]);
-  for (let i = 0; i < firsts.length; i++) {
-    for (let k = i + 1; k < firsts.length; k++) candidates.push([firsts[i], firsts[k]]);
+  if (mixedSize >= 2 && mixedSize <= MAX_PLAY && all.length >= mixedSize) {
+    for (let i = 0; i < firsts.length; i++) {
+      for (let k = i + 1; k < firsts.length; k++) {
+        const pair = [firsts[i], firsts[k]];
+        const fill = all.filter(c => !pair.includes(c)).slice(0, mixedSize - 2);
+        candidates.push([...pair, ...fill]);
+      }
+    }
   }
+  // 値はそろっているが場より弱い組
   for (const cs of byRank.values()) {
     for (let n = 1; n <= Math.min(cs.length, MAX_PLAY); n++) candidates.push(cs.slice(0, n));
   }
   return candidates
+    .filter(cards => size === null || cards.length === size)
     .filter(cards => !judgePlay(field, cards, { revolution }).legal)
     .map(cards => cards.map(c => c.id));
 }

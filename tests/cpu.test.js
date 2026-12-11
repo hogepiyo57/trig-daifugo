@@ -15,7 +15,7 @@ const rankOf = id => C(id).rank;
 /** 手札を決めたゲーム（p1 が人間、c1・c2 が CPU）。先手は firstSeat 番 */
 function fixedGame(hands, { firstSeat = 0, settings = {} } = {}) {
   const players = Object.keys(hands).map(id => ({ id, name: id }));
-  const g = createGame({ settings: { zeroCut: true, revolution: true, ...settings }, players, firstSeat, rng: () => 0.5 });
+  const g = createGame({ settings: { revolution: true, ...settings }, players, firstSeat, rng: () => 0.5 });
   for (const id of Object.keys(hands)) g.hands[id] = hands[id].slice();
   return g;
 }
@@ -47,6 +47,15 @@ test('legalPlays：場が空なら、同じ値の組（ジョーカー入りも�
   assert.ok(has(['s1-sin30', 's1-cos60', 'J1']), 'ジョーカーを足した3枚');
   assert.ok(has(['J1']), 'ジョーカー単体');
   assert.ok(!has(['s1-sin30', 's1-sin90']), '値のちがう組は出せない');
+});
+
+test('legalPlays：場が2枚なら2枚の組だけ（1枚・3枚の組は出せない）', () => {
+  const field = { count: 2, rank: rankOf('s1-sin30'), allJoker: false };
+  const plays = legalPlays(HAND, field);
+  assert.ok(plays.length > 0);
+  assert.ok(plays.every(p => p.cardIds.length === 2));
+  assert.ok(plays.some(p => p.cardIds.includes('J1')), 'ジョーカー＋1枚で2枚');
+  assert.equal(legalPlays(HAND, { count: 4, rank: 0, allJoker: false }).length, 0, '4枚の組が作れなければ空（パスになる）');
 });
 
 test('legalPlays：場より強く同じ枚数の組だけ（革命中は小さい値が強い）', () => {
@@ -114,13 +123,21 @@ test('chooseCpuMove：反則の確率の内側なら反則、外側なら正当�
   assert.equal(chooseCpuMove(g, 'c1', { foulRate: 0.1, rng: () => 0.1 }).foul, false);
 });
 
-test('foulPlays：値がそろっていない組・場より弱い組・枚数の違う組。すべて rules.js が反則と判定する', () => {
+test('foulPlays：値がそろっていない組・場より弱い組だけ（枚数違いは出せないので作らない）。すべて rules.js が反則と判定し、場と同じ枚数', () => {
   const field = { count: 2, rank: rankOf('s1-sin90'), allJoker: false };   // 場は 1 の2枚出し
   const fouls = foulPlays(HAND, field);
   assert.ok(fouls.length > 0);
   for (const ids of fouls) assert.ok(!isLegal(ids, field), ids.join(','));
   const reasons = new Set(fouls.map(ids => judgePlay(field, ids.map(C)).reason));
-  assert.ok(reasons.has('mismatch') && reasons.has('count'));
+  assert.ok(reasons.has('mismatch') && reasons.has('weak'));
+  assert.ok(fouls.every(ids => ids.length === 2), '場と同じ枚数（2枚）だけ');
+  // 場が3枚・1枚のときも、場と同じ枚数の反則だけを作る
+  for (const count of [1, 3]) {
+    const f = { count, rank: rankOf('s1-sin90'), allJoker: false };
+    const fl = foulPlays(HAND, f);
+    assert.ok(fl.every(ids => ids.length === count && !isLegal(ids, f)), `場が${count}枚`);
+  }
+  assert.ok(foulPlays(HAND, { count: 3, rank: rankOf('s1-sin90'), allJoker: false }).some(ids => new Set(ids.map(i => C(i).rank)).size > 1), '3枚の値違いも作れる');
   // 1枚しかなく、場が空なら、わざと出せる反則はない（正当な出しになる）
   assert.deepEqual(foulPlays(['s1-sin30'], null), []);
   const g = fixedGame({ p1: ['s1-sin90'], c1: ['s1-sin30'], c2: ['s1-cos0'] }, { firstSeat: 1 });

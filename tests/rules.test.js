@@ -5,7 +5,7 @@ import {
   makeDeck, makeSet, cardFromId, valueOf, compareValues, rankValue, valueText, RANK_COUNT, MAX_RANK, ZERO_RANK,
   shuffle, deal, cardExplainText,
 } from '../js/cards.js';
-import { judgePlay, evaluatePlay } from '../js/rules.js';
+import { judgePlay, evaluatePlay, REASONS } from '../js/rules.js';
 import { createGame, applyAction, publicState, handOf, canChallenge, normalizeSettings } from '../js/game.js';
 
 const C = id => cardFromId(id);
@@ -15,7 +15,7 @@ const rankOf = (f, a) => C(`s1-${f}${a}`).rank;
 // 決まった手札でゲームを作る補助
 function fixedGame(hands, opts = {}) {
   const players = Object.keys(hands).map(id => ({ id, name: id.toUpperCase() }));
-  const g = createGame({ settings: { deckSize: 54, maxPlayers: 5, zeroCut: true, revolution: true, ...opts.settings }, players, firstSeat: 0, rng: () => 0.5 });
+  const g = createGame({ settings: { deckSize: 54, maxPlayers: 5, revolution: true, ...opts.settings }, players, firstSeat: 0, rng: () => 0.5 });
   for (const id of Object.keys(hands)) { g.hands[id] = hands[id].slice(); g.revealed[id] = []; }
   return g;
 }
@@ -87,15 +87,14 @@ test('同値の判定', () => {
   assert.equal(j.reason, 'mismatch');
 });
 
-test('枚数違いと弱い', () => {
+test('弱い反則（枚数違いは反則ではなく、出せない）', () => {
   const field = F(['s1-sin30', 's1-cos60']);
-  assert.equal(judgePlay(field, cs('s1-sin90')).reason, 'count');
   assert.equal(judgePlay(field, cs('s1-tan0', 's1-sin0')).reason, 'weak');
   assert.equal(judgePlay(field, cs('s1-sin30', 's2-sin30')).reason, 'weak', '同じ値は弱い扱い');
   assert.equal(judgePlay(field, cs('s1-sin90', 's1-cos0')).legal, true);
-  // 優先順: 同値でない > 枚数 > 弱い
-  assert.equal(judgePlay(field, cs('s1-tan120', 's1-sin0', 's1-cos0')).reason, 'mismatch');
-  assert.equal(judgePlay(field, cs('s1-tan120')).reason, 'count');
+  // 優先順: 同値でない > 弱い
+  assert.equal(judgePlay(field, cs('s1-tan120', 's1-sin0')).reason, 'mismatch');
+  assert.ok(!('count' in REASONS), '「枚数違い」の反則理由は廃止（出す前に断る）');
 });
 
 test('ジョーカーは他のカードの値に合わせる／全部ジョーカーは最強', () => {
@@ -120,22 +119,22 @@ test('革命中は小さい値が強い', () => {
 });
 
 // ---------- 進行 ----------
-test('0切りで場が流れ、同じ人がもう一度出す', () => {
+test('値0のカードを出しても場は流れない（0切りは廃止。0はふつうの強さのカード）', () => {
   let g = fixedGame({ a: ['s1-sin0', 's1-sin30', 's1-cos30'], b: ['s1-tan60', 's1-cos0'] });
   g = act(g, { type: 'play', pid: 'a', cardIds: ['s1-sin0'] });
-  assert.equal(g.field, null);
-  assert.equal(g.turn, 'a');
-  // 直前の出し（0切り）は次の出しまでチャレンジできる
-  assert.ok(canChallenge(publicState(g), 'b'));
-  g = act(g, { type: 'play', pid: 'a', cardIds: ['s1-sin30'] });
-  assert.equal(err(g, { type: 'challenge', pid: 'b', playId: 1 }) !== null, true);
+  assert.ok(g.field);
+  assert.equal(g.field.rank, rankOf('sin', 0));
+  assert.equal(g.turn, 'b');
+  assert.equal(g.notice, null);
 });
 
-test('0切りオフなら場は流れない', () => {
-  let g = fixedGame({ a: ['s1-sin0', 's1-sin30'], b: ['s1-tan60'] }, { settings: { zeroCut: false } });
-  g = act(g, { type: 'play', pid: 'a', cardIds: ['s1-sin0'] });
-  assert.ok(g.field);
-  assert.equal(g.turn, 'b');
+test('設定：古い zeroCut が入っていても無視する（新しい設定には含めない）', () => {
+  const st = normalizeSettings({ maxPlayers: 3, hint: 'value', zeroCut: true, revolution: false });
+  assert.ok(!('zeroCut' in st));
+  assert.equal(st.revolution, false);
+  assert.ok(!('zeroCut' in normalizeSettings({})));
+  const g = createGame({ settings: { maxPlayers: 3, zeroCut: false }, players: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }, { id: 'c', name: 'C' }] });
+  assert.ok(!('zeroCut' in g.settings));
 });
 
 test('革命：4枚で逆転、もう一度4枚で戻る', () => {
@@ -148,12 +147,78 @@ test('革命：4枚で逆転、もう一度4枚で戻る', () => {
   assert.equal(g.revolution, false);
 });
 
-test('0切りと革命が両方オンで0の4枚出し：革命を優先し場も流れる', () => {
+test('0の4枚出しは、ふつうの革命（場は流れない）', () => {
   let g = fixedGame({ a: ['s1-sin0', 's1-cos90', 's1-tan0', 's1-tan180', 's1-sin30'], b: ['s1-tan60'] });
   g = act(g, { type: 'play', pid: 'a', cardIds: ['s1-sin0', 's1-cos90', 's1-tan0', 's1-tan180'] });
   assert.equal(g.revolution, true);
+  assert.ok(g.field);
+  assert.equal(g.field.count, 4);
+  assert.equal(g.turn, 'b');
+  assert.equal(g.notice.type, 'revolution');
+});
+
+test('革命オフなら、同値4枚でも強弱は逆にならない', () => {
+  let g = fixedGame({ a: ['s1-sin0', 's1-cos90', 's1-tan0', 's1-tan180', 's1-sin30'], b: ['s1-tan60'] }, { settings: { revolution: false } });
+  g = act(g, { type: 'play', pid: 'a', cardIds: ['s1-sin0', 's1-cos90', 's1-tan0', 's1-tan180'] });
+  assert.equal(g.revolution, false);
+});
+
+// ---------- 枚数の縛り ----------
+test('枚数の縛り：場が1枚なら1枚だけ。2枚・0枚は断られ、状態は変わらない', () => {
+  let g = fixedGame({ a: ['s1-sin30', 's1-sin45'], b: ['s1-sin60', 's2-sin60', 's1-cos30'], c: ['s1-cos0'] });
+  g = act(g, { type: 'play', pid: 'a', cardIds: ['s1-sin30'] });
+  const before = JSON.stringify(g);
+  for (const ids of [['s1-sin60', 's2-sin60'], ['s1-sin60', 's2-sin60', 's1-cos30'], []]) {
+    const r = applyAction(g, { type: 'play', pid: 'b', cardIds: ids });
+    assert.ok(r.error, `${ids.length}枚は断られる`);
+    assert.equal(JSON.stringify(r.state), before, '断られたら状態は変わらない（手番・手札・場）');
+  }
+  assert.match(err(g, { type: 'play', pid: 'b', cardIds: ['s1-sin60', 's2-sin60'] }), /場と同じ枚数（1枚）/);
+  const ok = applyAction(g, { type: 'play', pid: 'b', cardIds: ['s1-sin60'] });
+  assert.equal(ok.error, null);
+  assert.equal(ok.state.field.count, 1);
+});
+
+test('枚数の縛り：場が2枚なら2枚だけ。1枚・3枚は断られる', () => {
+  let g = fixedGame({ a: ['s1-sin30', 's2-sin30', 's1-tan45'], b: ['s1-sin60', 's2-sin60', 's1-cos30', 's1-cos0'], c: ['s1-cos150'] });
+  g = act(g, { type: 'play', pid: 'a', cardIds: ['s1-sin30', 's2-sin30'] });
+  const before = JSON.stringify(g);
+  for (const ids of [['s1-sin60'], ['s1-sin60', 's2-sin60', 's1-cos30']]) {
+    const r = applyAction(g, { type: 'play', pid: 'b', cardIds: ids });
+    assert.ok(r.error);
+    assert.match(r.error, /場と同じ枚数（2枚）/);
+    assert.equal(JSON.stringify(r.state), before);
+  }
+  // 値がそろっていない・弱い、は出せる（チャレンジの対象）
+  g = act(g, { type: 'play', pid: 'b', cardIds: ['s1-sin60', 's1-cos0'] });
+  assert.equal(g.lastPlay.legal, false);
+  assert.equal(g.lastPlay.reason, 'mismatch');
+});
+
+test('枚数の縛り：場が空なら1〜4枚が通る（親）。5枚は断られる', () => {
+  for (const n of [1, 2, 3, 4]) {
+    const g = fixedGame({ a: ['s1-sin30', 's2-sin30', 's1-cos60', 's2-cos60', 's1-tan0'], b: ['s1-tan60'] });
+    const ids = ['s1-sin30', 's2-sin30', 's1-cos60', 's2-cos60'].slice(0, n);
+    const r = applyAction(g, { type: 'play', pid: 'a', cardIds: ids });
+    assert.equal(r.error, null, `${n}枚`);
+    assert.equal(r.state.field.count, n);
+  }
+  const g = fixedGame({ a: ['s1-sin30', 's2-sin30', 's1-cos60', 's2-cos60', 's1-tan0'], b: ['s1-tan60'] });
+  assert.ok(err(g, { type: 'play', pid: 'a', cardIds: g.hands.a }));
+});
+
+test('枚数の縛り：パスは今までどおり。ジョーカーも枚数に数える。流れたあとは親に戻る', () => {
+  let g = fixedGame({ a: ['s1-sin30', 's2-sin30', 's1-cos0'], b: ['J1', 's1-tan0', 's1-cos30'], c: ['s1-cos150', 's2-cos150'] });
+  g = act(g, { type: 'play', pid: 'a', cardIds: ['s1-sin30', 's2-sin30'] });
+  assert.ok(err(g, { type: 'play', pid: 'b', cardIds: ['J1'] }), 'ジョーカー1枚は2枚の場には出せない');
+  g = act(g, { type: 'play', pid: 'b', cardIds: ['J1', 's1-cos30'] });
+  assert.equal(g.lastPlay.legal, true);
+  g = act(g, { type: 'pass', pid: 'c' });
+  g = act(g, { type: 'pass', pid: 'a' });
   assert.equal(g.field, null);
-  assert.equal(g.turn, 'a');
+  assert.equal(g.turn, 'b');
+  const r = applyAction(g, { type: 'play', pid: 'b', cardIds: ['s1-tan0'] });
+  assert.equal(r.error, null, '場が流れたら1枚でも出せる');
 });
 
 test('全員パスで場が流れ、最後に出した人から', () => {
@@ -177,7 +242,7 @@ test('上がった人は抜けて順位が決まる', () => {
   assert.equal(g.turn, 'b');
   g = act(g, { type: 'play', pid: 'b', cardIds: ['s1-sin45'] });
   g = act(g, { type: 'pass', pid: 'c' });
-  g = act(g, { type: 'play', pid: 'b', cardIds: ['s1-sin0'] }); // 0切りで b 上がり
+  g = act(g, { type: 'play', pid: 'b', cardIds: ['s1-sin0'] }); // 場が流れた直後の親として出して b 上がり
   assert.equal(g.phase, 'lastCall');
   g = act(g, { type: 'pass', pid: 'c' });
   assert.equal(g.phase, 'finished');
@@ -187,16 +252,16 @@ test('上がった人は抜けて順位が決まる', () => {
 
 // ---------- チャレンジ ----------
 test('チャレンジ成功：手札に戻り、手番が戻り、公開になる（ジョーカー含む）', () => {
-  let g = fixedGame({ a: ['J1', 's1-tan0', 's1-sin30'], b: ['s1-sin60', 's1-cos60'], c: ['s1-cos0', 's1-cos30'] });
-  g = act(g, { type: 'play', pid: 'a', cardIds: ['s1-sin30'] });
-  g = act(g, { type: 'play', pid: 'b', cardIds: ['s1-sin60'] });
+  let g = fixedGame({ a: ['J1', 's1-tan0', 's1-sin30', 's2-sin30', 's1-tan60', 's2-tan60'], b: ['s1-sin60', 's2-sin60', 's1-cos60'], c: ['s1-cos0', 's1-cos30'] });
+  g = act(g, { type: 'play', pid: 'a', cardIds: ['s1-sin30', 's2-sin30'] });
+  g = act(g, { type: 'play', pid: 'b', cardIds: ['s1-sin60', 's2-sin60'] });
   g = act(g, { type: 'pass', pid: 'c' });
   const before = JSON.parse(JSON.stringify(g));
-  g = act(g, { type: 'play', pid: 'a', cardIds: ['J1', 's1-tan0'] }); // 枚数違い（場は1枚）
+  g = act(g, { type: 'play', pid: 'a', cardIds: ['J1', 's1-tan0'] }); // 場より弱い反則（場は2枚）
   assert.equal(g.lastPlay.legal, false);
   g = act(g, { type: 'challenge', pid: 'c', playId: g.lastPlay.playId });
   assert.equal(g.event.success, true);
-  assert.equal(g.event.reason, 'count');
+  assert.equal(g.event.reason, 'weak');
   assert.equal(g.turn, 'a');
   assert.ok(g.hands.a.includes('J1') && g.hands.a.includes('s1-tan0'));
   assert.deepEqual([...g.revealed.a].sort(), ['J1', 's1-tan0']);
@@ -205,21 +270,27 @@ test('チャレンジ成功：手札に戻り、手番が戻り、公開にな�
   // 判定済みの出しには二度とチャレンジできない
   assert.ok(err(g, { type: 'challenge', pid: 'b', playId: g.lastPlay.playId }));
   // 公開カードを出したら公開が外れる
-  g = act(g, { type: 'play', pid: 'a', cardIds: ['J1'] });
+  g = act(g, { type: 'play', pid: 'a', cardIds: ['J1', 's1-tan60'] });
   assert.deepEqual(g.revealed.a, ['s1-tan0']);
 });
 
-test('チャレンジ成功で0切り・革命の効果も取り消す', () => {
-  let g = fixedGame({ a: ['s1-sin0', 's1-cos90', 's1-tan0', 's1-sin30', 's1-sin45'], b: ['s1-tan60', 's1-cos0'] });
-  g = act(g, { type: 'play', pid: 'a', cardIds: ['s1-sin45'] });
-  g = act(g, { type: 'play', pid: 'b', cardIds: ['s1-tan60'] });
-  // a が 0 を1枚（弱い反則）→0切りが起きる
-  g = act(g, { type: 'play', pid: 'a', cardIds: ['s1-sin0'] });
-  assert.equal(g.field, null);
-  g = act(g, { type: 'challenge', pid: 'b', playId: g.lastPlay.playId });
+test('チャレンジ成功で革命の効果も取り消す', () => {
+  let g = fixedGame({
+    a: ['s1-sin60', 's2-sin60', 's1-cos30', 's2-cos30', 's1-sin30'],
+    b: ['s1-sin90', 's1-cos0', 's1-tan45', 's2-sin90', 's1-tan60'],
+    c: ['s1-cos150', 's2-cos150'],
+  });
+  g = act(g, { type: 'play', pid: 'a', cardIds: ['s1-sin60', 's2-sin60', 's1-cos30', 's2-cos30'] });
+  assert.equal(g.revolution, true);
+  // b が、革命中なのに弱い（大きい）値の4枚を出す反則。同値4枚なので革命が戻ってしまう
+  g = act(g, { type: 'play', pid: 'b', cardIds: ['s1-sin90', 's1-cos0', 's1-tan45', 's2-sin90'] });
+  assert.equal(g.lastPlay.legal, false);
+  assert.equal(g.revolution, false);
+  g = act(g, { type: 'challenge', pid: 'c', playId: g.lastPlay.playId });
   assert.equal(g.event.success, true);
-  assert.equal(g.field.by, 'b');
-  assert.equal(g.turn, 'a');
+  assert.equal(g.revolution, true, '革命も出す前に戻る');
+  assert.equal(g.field.by, 'a');
+  assert.equal(g.turn, 'b');
 });
 
 test('チャレンジ失敗：チャレンジした人は次の手番が1回休み', () => {
@@ -322,10 +393,11 @@ function randomTurnAction(g, rng) {
     for (let n = 1; n <= Math.min(4, pool.length); n++) legalSets.push(pool.slice(0, n));
   }
   if (rng() < 0.15) {
-    const n = Math.min(hand.length, 1 + Math.floor(rng() * 3));
-    return { type: 'play', pid, cardIds: shuffle(hand, rng).slice(0, n) };
+    // 場があるときは場と同じ枚数だけ出せる（枚数違いは出す前に断られる）
+    const n = g.field ? g.field.count : Math.min(hand.length, 1 + Math.floor(rng() * 3));
+    if (hand.length >= n) return { type: 'play', pid, cardIds: shuffle(hand, rng).slice(0, n) };
   }
-  const cands = legalSets.filter(ids => judgePlay(g.field ? { count: g.field.count, rank: g.field.rank, allJoker: g.field.allJoker } : null, cs(...ids), { revolution: g.revolution }).legal);
+  const cands = legalSets.filter(ids => (!g.field || ids.length === g.field.count) && judgePlay(g.field ? { count: g.field.count, rank: g.field.rank, allJoker: g.field.allJoker } : null, cs(...ids), { revolution: g.revolution }).legal);
   if (cands.length) return { type: 'play', pid, cardIds: cands[Math.floor(rng() * cands.length)] };
   if (g.field) return { type: 'pass', pid };
   return { type: 'play', pid, cardIds: [hand[0]] };
@@ -342,7 +414,7 @@ test('2〜5人でランダムに最後まで回してもエラーにならない
     const n = 2 + (seed % 4);
     const deckSize = n <= 3 ? 27 : 54;
     const players = Array.from({ length: n }, (_, i) => ({ id: `p${i}`, name: `P${i}` }));
-    let g = createGame({ settings: { deckSize, maxPlayers: n, zeroCut: seed % 3 !== 0, revolution: seed % 5 !== 0 }, players, rng });
+    let g = createGame({ settings: { deckSize, maxPlayers: n, revolution: seed % 5 !== 0 }, players, rng });
     const total = deckSize;
     for (let step = 0; step < 5000 && g.phase !== 'finished'; step++) {
       // ときどき誰かがチャレンジ

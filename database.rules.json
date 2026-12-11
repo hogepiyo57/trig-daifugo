@@ -27,7 +27,7 @@
           "gameNo": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 100000" },
           "slot": { ".validate": "newData.isString() && newData.val().matches(/^[0-9]$/)" },
           "settings": {
-            ".validate": "newData.hasChildren(['maxPlayers', 'deckSize', 'hint', 'zeroCut', 'revolution'])",
+            ".validate": "newData.hasChildren(['maxPlayers', 'deckSize', 'hint', 'revolution'])",
             "maxPlayers": { ".validate": "newData.isNumber() && newData.val() >= 2 && newData.val() <= 5" },
             "deckSize": { ".validate": "(newData.val() === 27 && newData.parent().child('maxPlayers').val() <= 3) || (newData.val() === 54 && newData.parent().child('maxPlayers').val() >= 4)" },
             "hint": { ".validate": "newData.isString() && newData.val().matches(/^(none|figure|value)$/)" },

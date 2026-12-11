@@ -26,7 +26,7 @@ function base(n, settings, rng) {
 
 export function buildDemo(kind, { hint } = {}) {
   const rng = mulberry32(7);
-  const settings = { maxPlayers: 5, deckSize: 54, hint: hint || 'figure', zeroCut: true, revolution: true };
+  const settings = { maxPlayers: 5, deckSize: 54, hint: hint || 'figure', revolution: true };
 
   if (kind === 'wait') {
     const st = normalizeSettings({ ...settings, maxPlayers: 4 });
@@ -47,10 +47,10 @@ export function buildDemo(kind, { hint } = {}) {
     let bubble = null;
     if (kind === 'bubble') bubble = 'p3';
     if (kind === 'judge') {
-      // p1 が値の違う2枚を出して、p2 がチャレンジ（成功）
+      // p1 が場より弱い1枚（同じ強さを含む）を出して、p2 がチャレンジ（成功）
       const h = g.hands.p1.map(cardFromId).filter(c => !c.joker);
-      const a = h[0], b = h.find(c => c.rank !== a.rank);
-      g = must(g, { type: 'play', pid: 'p1', cardIds: [a.id, b.id] });
+      const weak = h.find(c => c.rank <= g.field.rank) ?? h[0];
+      g = must(g, { type: 'play', pid: 'p1', cardIds: [weak.id] });
       g = must(g, { type: 'challenge', pid: 'p2', playId: g.lastPlay.playId });
     }
     if (kind === 'judge-ng') {
@@ -76,7 +76,8 @@ function randomAction(g, rng) {
   if (g.phase === 'lastCall') return { type: 'pass', pid };
   const hand = g.hands[pid];
   if (rng() < 0.2) {
-    const n = Math.min(hand.length, 1 + Math.floor(rng() * 2));
+    const n = g.field ? g.field.count : Math.min(hand.length, 1 + Math.floor(rng() * 2));   // 場があるときは場と同じ枚数（枚数違いは出せない）
+    if (hand.length < n) return { type: 'pass', pid };
     return { type: 'play', pid, cardIds: shuffle(hand, rng).slice(0, n) };
   }
   const field = g.field ? { count: g.field.count, rank: g.field.rank, allJoker: g.field.allJoker } : null;

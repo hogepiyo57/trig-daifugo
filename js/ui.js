@@ -50,7 +50,7 @@ const ui = {
   setup: { ...DEFAULT_SETTINGS },
   name: '',
   soloName: DEFAULT_PLAYER_NAME,
-  solo: { opponents: 2, foul: DEFAULT_FOUL_LEVEL, hint: 'figure', zeroCut: true, revolution: true },  // 「ひとりで遊ぶ」の設定
+  solo: { opponents: 2, foul: DEFAULT_FOUL_LEVEL, hint: 'figure', revolution: true },  // 「ひとりで遊ぶ」の設定
   selected: new Set(),
   bubble: null,              // 公開カードの吹き出しを開いている席
   seenEventSeq: 0,
@@ -196,11 +196,8 @@ function setupHtml() {
         <p class="note">人数で自動：2〜3人は27枚（1セット＋ジョーカー1枚）、4〜5人は54枚（2セット＋ジョーカー2枚）</p></div></div>
       <div class="setting"><span class="label">ヒント</span>
         ${segHtml('hint', [['none', 'なし'], ['figure', '図'], ['value', '値']], s.hint)}</div>
-      <div class="setting"><span class="label">0切り</span>
-        ${segHtml('zeroCut', [[true, 'オン'], [false, 'オフ']], s.zeroCut)}</div>
       <div class="setting"><span class="label">革命</span>
-        <div>${segHtml('revolution', [[true, 'オン'], [false, 'オフ']], s.revolution)}
-        <p class="note">0の4枚出しは、0切りと革命が両方オンなら革命が優先</p></div></div>
+        ${segHtml('revolution', [[true, 'オン'], [false, 'オフ']], s.revolution)}</div>
     </div>
     <div class="row-btns">
       <button class="btn" data-act="go" data-to="top">戻る</button>
@@ -229,11 +226,8 @@ function soloSetupHtml() {
         <p class="note">人数で自動：2〜3人は27枚、4〜5人は54枚</p></div></div>
       <div class="setting"><span class="label">ヒント</span>
         ${sg('hint', [['none', 'なし'], ['figure', '図'], ['value', '値']], so.hint)}</div>
-      <div class="setting"><span class="label">0切り</span>
-        ${sg('zeroCut', [[true, 'オン'], [false, 'オフ']], so.zeroCut)}</div>
       <div class="setting"><span class="label">革命</span>
-        <div>${sg('revolution', [[true, 'オン'], [false, 'オフ']], so.revolution)}
-        <p class="note">0の4枚出しは、0切りと革命が両方オンなら革命が優先</p></div></div>
+        ${sg('revolution', [[true, 'オン'], [false, 'オフ']], so.revolution)}</div>
       <div class="setting"><span class="label">CPU の反則</span>
         <div>${sg('foul', FOUL_OPTIONS, so.foul)}
         <p class="note">CPU がわざと出せない組を出す回数の目安。気づいたらチャレンジ！</p></div></div>
@@ -262,7 +256,7 @@ function joinHtml() {
 }
 
 function summaryText(s) {
-  return `${num(s.deckSize)}枚　人数上限 ${num(s.maxPlayers)}人　ヒント：${esc(hintLabel(s.hint))}　0切り：${onoff(s.zeroCut)}　革命：${onoff(s.revolution)}`;
+  return `${num(s.deckSize)}枚　人数上限 ${num(s.maxPlayers)}人　ヒント：${esc(hintLabel(s.hint))}　革命：${onoff(s.revolution)}`;
 }
 
 function devBarHtml() {
@@ -333,15 +327,14 @@ function rulesHtml() {
       </ul>
       <h3>出し方</h3>
       <ul>
-        <li>場と同じ枚数で、場より強い「同じ値」の組を出します（1〜4枚）。場が空なら好きな組を出せます。</li>
+        <li>場と同じ枚数で、場より強い「同じ値」の組を出します。枚数が場と違うと出せません。場が空なら、好きな同じ値の組を1〜4枚出せます。</li>
         <li>出せないときや出したくないときはパス。全員がパスすると場が流れ、最後に出した人から始めます。</li>
         <li>ジョーカーは何の値にもなれます。ジョーカー1枚は、場の1枚出しに必ず勝てます。</li>
-        <li>0切り：値が ${tex('0')} のカードを出すと場が流れ、もう一度出せます。</li>
         <li>革命：同じ値を4枚以上出すと、強弱が逆になります。</li>
       </ul>
       <h3>チャレンジ</h3>
       <ul>
-        <li>カードは、ルールに合わなくても出せてしまいます。反則だと思ったら「チャレンジ」！</li>
+        <li>枚数が合っていれば、値がそろっていなくても、場より弱くても出せてしまいます。反則だと思ったら「チャレンジ」！</li>
         <li>当たり：出したカードは手札に戻り、ゲームが終わるまで「公開カード」になります。</li>
         <li>外れ：チャレンジした人は、次の手番が1回休みです。</li>
         <li>だれもチャレンジしなかった反則は、結果画面で「見逃された反則」として発表されます。</li>
@@ -389,10 +382,10 @@ function gameHtml() {
   let fieldInner;
   const lp = pub.lastPlay;
   if (pub.field) {
-    fieldInner = `<div class="cards">${safeCards(pub.field.cardIds).map(c => cardHtml(c)).join('')}</div>
+    fieldInner = `<div class="cards">${safeCards(pub.field.cardIds).map(c => cardHtml(c, { showValue: st.hint === 'value' })).join('')}</div>
       <div class="caption">${esc(nameOf(pub.field.by))}が出した（${num(pub.field.count)}枚）</div>`;
   } else if (lp && lp.status === 'open') {
-    fieldInner = `<div class="cards stale">${safeCards(lp.cardIds).map(c => cardHtml(c)).join('')}</div>
+    fieldInner = `<div class="cards stale">${safeCards(lp.cardIds).map(c => cardHtml(c, { showValue: st.hint === 'value' })).join('')}</div>
       <div class="caption flowed">${esc(nameOf(lp.by))}が出した（${num(arr(lp.cardIds).length)}枚）→ 場が流れました</div>`;
   } else {
     fieldInner = '<div class="caption">場は空です</div>';
@@ -406,14 +399,15 @@ function gameHtml() {
   const handHtml = hand.map(c => cardHtml(c, { selectable: true, selected: ui.selected.has(c.id), revealed: myRevealed.has(c.id), showValue: st.hint === 'value' })).join('');
   const n = ui.selected.size;
   const lastCall = pub.phase === 'lastCall';
-  const canPlay = myTurn && pub.phase === 'playing' && n > 0;
+  // 場があるときは、場と同じ枚数を選んだときだけ押せる（場が空なら1枚以上）
+  const canPlay = myTurn && pub.phase === 'playing' && n > 0 && (!pub.field || n === num(pub.field.count));
   const canPass = myTurn && (lastCall || (pub.phase === 'playing' && !!pub.field));
   const meDone = finished.includes(me);
 
   return `<main class="game">
     <div class="topbar">
       ${myTurn ? '<div class="turn-band">あなたの番</div>' : ''}
-      <div class="opts">革命：<b>${pub.revolution ? 'オン（強弱が逆）' : 'オフ'}</b>　0切り：<b>${onoff(st.zeroCut)}</b>　ヒント：<b>${esc(hintLabel(st.hint))}</b>${st.revolution ? '' : '　（革命なし）'}</div>
+      <div class="opts">革命：<b>${pub.revolution ? 'オン（強弱が逆）' : 'オフ'}</b>　ヒント：<b>${esc(hintLabel(st.hint))}</b>${st.revolution ? '' : '　（革命なし）'}</div>
       ${lastCall ? '<div class="last-call">最後の出しです。チャレンジするか、パスで確定</div>' : ''}
     </div>
     <div class="seats">${seats}</div>
@@ -743,7 +737,7 @@ document.addEventListener('click', async e => {
       const key = el.dataset.key;
       let val = el.dataset.val;
       if (key === 'maxPlayers' || key === 'deckSize') val = Number(val);
-      if (key === 'zeroCut' || key === 'revolution') val = val === 'true';
+      if (key === 'revolution') val = val === 'true';
       ui.setup = normalizeSettings({ ...ui.setup, [key]: val });
       render();
       break;
@@ -753,7 +747,7 @@ document.addEventListener('click', async e => {
       const val = el.dataset.val;
       const so = { ...ui.solo };
       if (key === 'opponents') so.opponents = clampOpponents(val);
-      else if (key === 'zeroCut' || key === 'revolution') so[key] = val === 'true';
+      else if (key === 'revolution') so[key] = val === 'true';
       else if (key === 'hint') so.hint = soloGameSettings({ hint: val }).hint;
       else if (key === 'foul') so.foul = normalizeFoulLevel(val);
       ui.solo = so;

@@ -19,8 +19,8 @@ const HUMAN_ID = 'p1';
 export const clampOpponents = n => Math.max(MIN_OPPONENTS, Math.min(MAX_OPPONENTS, Math.round(Number(n)) || 2));
 
 /** 1人用の設定画面の入力から、ゲームの設定を作る（合計人数＝相手＋自分、枚数は人数で自動） */
-export function soloGameSettings({ opponents = 2, hint = 'figure', zeroCut = true, revolution = true } = {}) {
-  return normalizeSettings({ maxPlayers: clampOpponents(opponents) + 1, hint, zeroCut, revolution });
+export function soloGameSettings({ opponents = 2, hint = 'figure', revolution = true } = {}) {
+  return normalizeSettings({ maxPlayers: clampOpponents(opponents) + 1, hint, revolution });
 }
 
 /**
@@ -116,7 +116,7 @@ export function createSoloNet(opts = {}) {
 
     /**
      * ゲームを始める。
-     * @param {{name?:string, opponents?:number, hint?:string, zeroCut?:boolean, revolution?:boolean, foul?:string}} cfg
+     * @param {{name?:string, opponents?:number, hint?:string, revolution?:boolean, foul?:string}} cfg
      */
     async start(cfg = {}) {
       cancelTimer();

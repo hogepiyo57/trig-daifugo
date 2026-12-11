@@ -62,8 +62,9 @@ test('設定画面の人数 1〜4 が、合計人数と枚数に反映される'
     assert.equal(s.maxPlayers, total, `${opp}人 → 合計${total}人`);
     assert.equal(s.deckSize, deck, `${opp}人 → ${deck}枚`);
   }
-  assert.deepEqual(soloGameSettings({ opponents: 2, hint: 'value', zeroCut: false, revolution: false }),
-    normalizeSettings({ maxPlayers: 3, hint: 'value', zeroCut: false, revolution: false }));
+  assert.deepEqual(soloGameSettings({ opponents: 2, hint: 'value', revolution: false }),
+    normalizeSettings({ maxPlayers: 3, hint: 'value', revolution: false }));
+  assert.ok(!('zeroCut' in soloGameSettings({ opponents: 2, zeroCut: true })), '古い zeroCut は無視する');
   assert.equal(soloGameSettings().hint, 'figure', 'ヒントの既定は図');
   assert.equal(clampOpponents(0), 2, '数でないときは既定の2人');
   assert.equal(clampOpponents(9), 4);
@@ -234,7 +235,7 @@ test('人間の反則でない出しには、CPU はチャレンジしない', a
 
 test('「もう一度」は同じ設定でもう1ゲーム、leave はトップへ（待機室は無い）', async () => {
   const e = env({ seed: 8 });
-  await e.net.start({ name: 'あ', opponents: 3, foul: 'none', hint: 'value', zeroCut: false });
+  await e.net.start({ name: 'あ', opponents: 3, foul: 'none', hint: 'value' });
   const settings = e.view.room.settings;
   await playToEnd(e);
   assert.equal((await e.net.rematch()).ok, true);

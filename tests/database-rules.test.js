@@ -131,7 +131,10 @@ test('⑦ 型と長さの検証がある', () => {
   const r = room();
   has(r.meta.settings.maxPlayers['.validate'], 'newData.isNumber()');
   has(r.meta.settings.hint['.validate'], 'none|figure|value');
+  // zeroCut は廃止した機能。古い版のクライアントが書いても作れるよう、任意の項目として型の検証だけ残している
   has(r.meta.settings.zeroCut['.validate'], 'isBoolean');
+  assert.ok(!r.meta.settings['.validate'].includes('zeroCut'), '必須項目の一覧には zeroCut を入れない');
+  assert.equal(r.meta.settings.$other['.validate'], false);
   has(r.members.$uid.connected['.validate'], 'isBoolean');
   has(r.pub['.validate'], 'isString');
   has(r.hands.$uid['.validate'], 'length <= ');
@@ -286,7 +289,7 @@ function world({ hostConnected = false, goneFor = 60 * SEC, hostRow = {} } = {})
     roomSlots: { 3: { code: '1234', hostUid: 'H', at: NOW - 10000 } },
     rooms: {
       1234: {
-        meta: { hostUid: 'H', settings: { maxPlayers: 3, deckSize: 27, hint: 'none', zeroCut: true, revolution: true }, status: 'playing', createdAt: NOW - 100000, gameNo: 1, slot: '3' },
+        meta: { hostUid: 'H', settings: { maxPlayers: 3, deckSize: 27, hint: 'none', revolution: true }, status: 'playing', createdAt: NOW - 100000, gameNo: 1, slot: '3' },
         seats: { s0: 'H', s1: 'B' },
         members: { H: hostMember, B: { name: 'B', seat: 's1', connected: true, joinedAt: NOW - 80000 } },
         pub: '{}', hostState: '{}', hands: { H: '[]', B: '[]' },
@@ -366,4 +369,33 @@ test('disconnectedAt：本人がサーバ時刻（now）だけ書ける。過去
   ok(attemptAll(gone, 'H', { 'rooms/1234/members/H/connected': true, 'rooms/1234/members/H/disconnectedAt': null }));
   // 戻ったあとは、60秒たっていても参加者は削除できない
   ng(attempt(setAt(setAt(gone, ['rooms', '1234', 'members', 'H', 'connected'], true), ['rooms', '1234', 'members', 'H', 'disconnectedAt'], null), 'B', 'rooms/1234', null));
+});
+
+// ---------- 設定の zeroCut（0切り廃止）：あっても無くても部屋が作れる ----------
+/** ホスト H が部屋 7777 を作る：枠 5 を確保してある世界で、meta を書く */
+function createWorld() {
+  return { roomSlots: { 5: { code: '7777', hostUid: 'H', at: NOW - 1000 } } };
+}
+const metaWith = settings => ({ hostUid: 'H', settings, status: 'waiting', createdAt: SV, slot: '5' });
+const BASE = { maxPlayers: 3, deckSize: 27, hint: 'figure', revolution: true };
+
+test('meta/settings：zeroCut なしで部屋が作れる（新しい版）', () => {
+  ok(attempt(createWorld(), 'H', 'rooms/7777/meta', metaWith({ ...BASE })));
+});
+
+test('meta/settings：zeroCut ありでも部屋が作れる（キャッシュに残った古い版の互換）', () => {
+  ok(attempt(createWorld(), 'H', 'rooms/7777/meta', metaWith({ ...BASE, zeroCut: true })));
+  ok(attempt(createWorld(), 'H', 'rooms/7777/meta', metaWith({ ...BASE, zeroCut: false })));
+});
+
+test('meta/settings：zeroCut は真偽値だけ。必須項目が欠けたり、知らない項目があれば拒否のまま', () => {
+  ng(attempt(createWorld(), 'H', 'rooms/7777/meta', metaWith({ ...BASE, zeroCut: 'はい' })));
+  ng(attempt(createWorld(), 'H', 'rooms/7777/meta', metaWith({ ...BASE, zeroCut: 1 })));
+  ng(attempt(createWorld(), 'H', 'rooms/7777/meta', metaWith({ ...BASE, extra: true })));
+  const { revolution, ...noRevolution } = BASE;
+  ng(attempt(createWorld(), 'H', 'rooms/7777/meta', metaWith(noRevolution)));
+  const { hint, ...noHint } = BASE;
+  ng(attempt(createWorld(), 'H', 'rooms/7777/meta', metaWith(noHint)));
+  // 他人は作れない
+  ng(attempt(createWorld(), 'B', 'rooms/7777/meta', metaWith({ ...BASE })));
 });
