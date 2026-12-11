@@ -304,8 +304,14 @@ test('チャレンジ失敗：チャレンジした人は次の手番が1回休�
   // c は休み → a の番
   assert.equal(g.turn, 'a');
   assert.equal(g.hands.c.length, handC);
-  assert.equal(g.passed.c, true);
+  assert.ok(!g.passed.c, '休みはパス扱いではない（場が流れるまで休むわけではない）');
   assert.ok(!g.skip.c);
+  // a がパスすると、場は b に戻って流れる。c は1回飛ばされただけで、次の場では出せる
+  g = act(g, { type: 'pass', pid: 'a' });
+  assert.equal(g.field, null);
+  assert.equal(g.turn, 'b');
+  g = act(g, { type: 'play', pid: 'b', cardIds: ['s1-tan30'] });
+  assert.equal(g.turn, 'c');
 });
 
 test('チャレンジ失敗：いま自分の番ならこの番が休み', () => {
@@ -313,7 +319,7 @@ test('チャレンジ失敗：いま自分の番ならこの番が休み', () =>
   g = act(g, { type: 'play', pid: 'a', cardIds: ['s1-sin30'] });
   g = act(g, { type: 'challenge', pid: 'b', playId: 1 });
   assert.equal(g.turn, 'c');
-  assert.equal(g.passed.b, true);
+  assert.ok(!g.passed.b, '休みはパス扱いではない');
 });
 
 test('古い出しIDは無効・同じ出しの二重チャレンジ不可・自分の出しは不可', () => {

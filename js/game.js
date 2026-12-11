@@ -174,7 +174,6 @@ function advance(s, fromId) {
     if (cand === null) { s.turn = null; return; }
     if (s.skip[cand]) {
       delete s.skip[cand];
-      if (s.field) s.passed[cand] = true;
       setNotice(s, { type: 'skip', who: cand, text: `${nameOf(s, cand)}は1回休み` });
       cur = cand;
       continue;
@@ -304,7 +303,6 @@ function doChallenge(s, pid, playId) {
   } else if (isActive(s, pid)) {
     if (s.turn === pid) {
       // いま自分の番なら、この番を休みにする
-      if (s.field) s.passed[pid] = true;
       setNotice(s, { type: 'skip', who: pid, text: `${nameOf(s, pid)}は1回休み` });
       advance(s, pid);
       checkEnd(s);
