@@ -50,7 +50,7 @@ const ui = {
   setup: { ...DEFAULT_SETTINGS },
   name: '',
   soloName: DEFAULT_PLAYER_NAME,
-  solo: { opponents: 2, foul: DEFAULT_FOUL_LEVEL, hint: 'figure', revolution: true },  // 「ひとりで遊ぶ」の設定
+  solo: { opponents: 2, foul: DEFAULT_FOUL_LEVEL, hint: 'figure', revolution: true, deckSize: 27 },  // 「ひとりで遊ぶ」の設定
   selected: new Set(),
   bubble: null,              // 公開カードの吹き出しを開いている席
   seenEventSeq: 0,
@@ -193,8 +193,8 @@ function setupHtml() {
       <div class="setting"><span class="label">人数上限</span>
         ${segHtml('maxPlayers', [[2, '2人'], [3, '3人'], [4, '4人'], [5, '5人']], s.maxPlayers)}</div>
       <div class="setting"><span class="label">カードの枚数</span>
-        <div>${segHtml('deckSize', [[27, '27枚'], [54, '54枚']], s.deckSize, v => v !== rec, v => (v === rec ? '<span class="tag-rec">自動</span>' : ''))}
-        <p class="note">人数で自動：2〜3人は27枚（1セット＋ジョーカー1枚）、4〜5人は54枚（2セット＋ジョーカー2枚）</p></div></div>
+        <div>${segHtml('deckSize', [[27, '27枚'], [54, '54枚']], s.deckSize, v => v === 54 && s.maxPlayers <= 3, v => (v === rec ? '<span class="tag-rec">おすすめ</span>' : ''))}
+        <p class="note">27枚：1セット＋ジョーカー1枚　54枚：2セット＋ジョーカー2枚（4人以上）</p></div></div>
       <div class="setting"><span class="label">ヒント</span>
         ${segHtml('hint', [['none', 'なし'], ['figure', '図'], ['value', '値']], s.hint)}</div>
       <div class="setting"><span class="label">革命</span>
@@ -223,8 +223,8 @@ function soloSetupHtml() {
         <div>${sg('opponents', [[1, '1人'], [2, '2人'], [3, '3人'], [4, '4人']], so.opponents)}
         <p class="note">あなたを入れて合計 ${num(total)}人</p></div></div>
       <div class="setting"><span class="label">カードの枚数</span>
-        <div>${segHtml('deckSize', [[27, '27枚'], [54, '54枚']], deck, v => v !== deck, v => (v === deck ? '<span class="tag-rec">自動</span>' : ''))}
-        <p class="note">人数で自動：2〜3人は27枚、4〜5人は54枚</p></div></div>
+        <div>${segHtml('deckSize', [[27, '27枚'], [54, '54枚']], deck, v => v === 54 && total <= 3, v => (v === recommendedDeck(total) ? '<span class="tag-rec">おすすめ</span>' : ''), 'set-solo')}
+        <p class="note">27枚：1セット＋ジョーカー1枚　54枚：2セット＋ジョーカー2枚（4人以上）</p></div></div>
       <div class="setting"><span class="label">ヒント</span>
         ${sg('hint', [['none', 'なし'], ['figure', '図'], ['value', '値']], so.hint)}</div>
       <div class="setting"><span class="label">革命</span>
@@ -814,7 +814,7 @@ document.addEventListener('click', async e => {
       let val = el.dataset.val;
       if (key === 'maxPlayers' || key === 'deckSize') val = Number(val);
       if (key === 'revolution') val = val === 'true';
-      ui.setup = normalizeSettings({ ...ui.setup, [key]: val });
+      ui.setup = normalizeSettings({ ...ui.setup, [key]: val, ...(key === 'maxPlayers' ? { deckSize: recommendedDeck(val) } : {}) });
       render();
       break;
     }
@@ -822,7 +822,8 @@ document.addEventListener('click', async e => {
       const key = el.dataset.key;
       const val = el.dataset.val;
       const so = { ...ui.solo };
-      if (key === 'opponents') so.opponents = clampOpponents(val);
+      if (key === 'opponents') { so.opponents = clampOpponents(val); so.deckSize = recommendedDeck(so.opponents + 1); }
+      else if (key === 'deckSize') so.deckSize = Number(val) === 27 ? 27 : 54;
       else if (key === 'revolution') so[key] = val === 'true';
       else if (key === 'hint') so.hint = soloGameSettings({ hint: val }).hint;
       else if (key === 'foul') so.foul = normalizeFoulLevel(val);

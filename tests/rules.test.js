@@ -375,13 +375,6 @@ test('手札は本人だけ・公開状態には手札の中身がない', () =>
   assert.equal(handOf(g, 'a').length, 9);
 });
 
-test('設定：枚数は人数上限で決まる（2〜3人は27枚、4〜5人は54枚）', () => {
-  assert.equal(normalizeSettings({ deckSize: 54, maxPlayers: 2 }).deckSize, 27);
-  assert.equal(normalizeSettings({ deckSize: 54, maxPlayers: 3 }).deckSize, 27);
-  assert.equal(normalizeSettings({ deckSize: 27, maxPlayers: 4 }).deckSize, 54);
-  assert.equal(normalizeSettings({ deckSize: 27, maxPlayers: 5 }).deckSize, 54);
-  assert.equal(normalizeSettings({ deckSize: 27, maxPlayers: 5 }).maxPlayers, 5);
-});
 
 // ---------- 通しのシミュレーション ----------
 function randomTurnAction(g, rng) {
@@ -447,4 +440,12 @@ test('2〜5人でランダムに最後まで回してもエラーにならない
     games++;
   }
   assert.equal(games, 400);
+});
+
+test('設定：27枚は人数に関係なく選べる。既定は人数のおすすめ（4〜5人は54枚）。2〜3人で54枚は選べない', () => {
+  for (const n of [2, 3, 4, 5]) assert.equal(normalizeSettings({ maxPlayers: n, deckSize: 27 }).deckSize, 27, `${n}人で27枚`);
+  assert.equal(normalizeSettings({ maxPlayers: 4 }).deckSize, 54);
+  assert.equal(normalizeSettings({ maxPlayers: 5, deckSize: 54 }).deckSize, 54);
+  assert.equal(normalizeSettings({ maxPlayers: 3, deckSize: 54 }).deckSize, 27);
+  assert.equal(normalizeSettings({ maxPlayers: 5, deckSize: 99 }).deckSize, 54);
 });

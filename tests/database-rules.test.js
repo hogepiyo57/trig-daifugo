@@ -37,6 +37,9 @@ test('② 作成は存在しないコードだけ・meta はホストだけ・�
   has(r.meta.status['.validate'], 'waiting|playing|finished');
   has(r.meta.settings.deckSize['.validate'], '27');
   has(r.meta.settings.deckSize['.validate'], '54');
+  // 27枚は人数に関係なく選べる。54枚は4人以上だけ
+  assert.doesNotMatch(r.meta.settings.deckSize['.validate'], /27 && newData\.parent/);
+  has(r.meta.settings.deckSize['.validate'], "newData.val() === 54 && newData.parent().child('maxPlayers').val() >= 4");
   assert.equal(r.$other['.validate'], false, '決めた子のほかは置けない');
 });
 

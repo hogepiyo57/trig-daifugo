@@ -121,6 +121,8 @@ try {
   expect('zeroCut が真偽値でない（"はい"）', false, await put(A, `rooms/${code}/meta`, { ...meta, settings: { ...settings, zeroCut: 'はい' } }));
   expect('知らない項目（extra）を設定に入れる', false, await put(A, `rooms/${code}/meta`, { ...meta, settings: { ...settings, extra: true } }));
   expect('古い版（zeroCut あり）の設定でも部屋が作れる', true, await put(A, `rooms/${code}/meta`, { ...meta, settings: { ...settings, zeroCut: true } }));
+  expect('5人でも27枚の設定で部屋が作れる', true, await put(A, `rooms/${code}/meta`, { ...meta, settings: { ...settings, maxPlayers: 5, deckSize: 27 } }));
+  expect('3人で54枚の設定は拒否', false, await put(A, `rooms/${code}/meta`, { ...meta, settings: { ...settings, maxPlayers: 3, deckSize: 54 } }));
   expect('（作り直すため）ホスト(A)が自分の部屋を消す', true, await del(A, `rooms/${code}`));
   expect('ホスト(A)がルームを作る（サーバ時刻・zeroCut なし）', true, await put(A, `rooms/${code}/meta`, meta));
   cleanup.push([A, `rooms/${code}`]);

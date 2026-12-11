@@ -86,7 +86,7 @@ test('ルーム作成：4桁コード・meta・席・保存', async t => {
   const meta = w.server.read('rooms/1000/meta');
   assert.equal(meta.hostUid, 'hostA');
   assert.equal(meta.status, 'waiting');
-  assert.equal(meta.settings.deckSize, 54, '枚数は人数上限で自動');
+  assert.equal(meta.settings.deckSize, 27, '5人でも27枚を選べる');
   assert.equal(typeof meta.createdAt, 'number');
   assert.equal(w.server.read('rooms/1000/seats/s0'), 'hostA');
   assert.equal(w.server.read('rooms/1000/members/hostA/name'), 'たろう');

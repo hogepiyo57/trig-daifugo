@@ -16,11 +16,11 @@ export const DEFAULT_SETTINGS = { maxPlayers: 4, deckSize: 54, hint: 'figure', r
 /** 人数上限に対するおすすめのデッキ */
 export const recommendedDeck = maxPlayers => (maxPlayers <= 3 ? 27 : 54);
 
-/** 設定を正規化する（枚数は人数上限で決まる：2〜3人は27枚、4〜5人は54枚） */
+/** 設定を正規化する（枚数は27枚を選べる。それ以外は人数上限のおすすめ：2〜3人は27枚、4〜5人は54枚。54枚は4人以上のとき） */
 export function normalizeSettings(s = {}) {
   const out = { ...DEFAULT_SETTINGS, ...s };
   out.maxPlayers = Math.max(2, Math.min(5, Number(out.maxPlayers) || 4));
-  out.deckSize = recommendedDeck(out.maxPlayers);
+  out.deckSize = Number(out.deckSize) === 27 ? 27 : recommendedDeck(out.maxPlayers);
   if (!['none', 'figure', 'value'].includes(out.hint)) out.hint = 'figure';
   delete out.zeroCut;   // 0切りは廃止。古い設定に入っていても無視する
   out.revolution = !!out.revolution;
