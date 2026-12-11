@@ -166,6 +166,11 @@ const REVIEWED = {
   'texInline(ev.detail)': '同上',
   lines: '判定の式（カードIDから作り直した TeX）',
   result: '判定の結果の文（esc 済み）',
+  // ---- カード交換の画面：カードは safeCards を通した ID（自分の exchange.got / gave）だけ。名前は esc、枚数は num ----
+  "cs.map(c => cardHtml(c, { showValue })).join('')": 'safeCards を通したカード（交換でもらった／渡したカード）',
+  'rowOf(got)': 'safeCards(ex.got) のカードの列', 'rowOf(gave)': 'safeCards(ex.gave) のカードの列',
+  list: '交換の組の一覧（名前は esc、枚数は num、ほかは決まった HTML）',
+  msg: '交換の文（名前は esc、枚数は num）とカードの列（safeCards 済み）',
   // ---- ルール説明：このアプリが書いた決まった TeX ----
   "tex('0^\\\\circ')": '決まった TeX', "tex('180^\\\\circ')": '決まった TeX', "tex('\\\\sin, \\\\cos, \\\\tan')": '決まった TeX',
   "tex('\\\\tan 90^\\\\circ')": '決まった TeX', "tex('\\\\tan 120^\\\\circ = -\\\\sqrt{3}')": '決まった TeX',

@@ -5,8 +5,8 @@
 import { createNet as createLocalNet } from './local-net.js';
 import { createGame, applyAction, normalizeSettings } from './game.js';
 import {
-  CPU_NAMES, CPU_TIMING, CPU_CHALLENGE_RATE, DEFAULT_FOUL_LEVEL, normalizeFoulLevel, foulRateOf,
-  chooseCpuMove, cpuWantsChallenge, pickChallenger, cpuDelay,
+  CPU_NAMES, CPU_TIMING, CPU_CHALLENGE_RATE, CPU_EXCHANGE_DELAY, DEFAULT_FOUL_LEVEL, normalizeFoulLevel, foulRateOf,
+  chooseCpuMove, cpuWantsChallenge, pickChallenger, cpuDelay, chooseCpuGive,
 } from './cpu.js';
 
 export const NET_KIND = 'solo';
@@ -25,7 +25,7 @@ export function soloGameSettings({ opponents = 2, hint = 'figure', revolution = 
 
 /**
  * @param {object} [opts] テスト用の差し替え
- *   rng, setTimer(fn, ms), clearTimer(h), timing, challengeRate, firstSeat
+ *   rng, setTimer(fn, ms), clearTimer(h), timing, challengeRate, firstSeat, exchangeDelay
  */
 export function createSoloNet(opts = {}) {
   const rng = opts.rng ?? Math.random;
@@ -33,6 +33,7 @@ export function createSoloNet(opts = {}) {
   const clearTimer = opts.clearTimer ?? (h => clearTimeout(h));
   const timing = { ...CPU_TIMING, ...(opts.timing || {}) };
   const challengeRate = opts.challengeRate ?? CPU_CHALLENGE_RATE;
+  const exchangeDelay = opts.exchangeDelay ?? CPU_EXCHANGE_DELAY;
 
   const inner = createLocalNet();   // 画面に渡す view を作る係
   let room = null;
@@ -62,6 +63,13 @@ export function createSoloNet(opts = {}) {
   function schedule() {
     cancelTimer();
     if (!game || game.phase === 'finished') return;
+    if (game.phase === 'exchange') {
+      // カード交換：上位の CPU は、少し待ってから渡す（人間が交換の画面を読めるように）
+      if (!cpuGivers().length) return;
+      const my = token;
+      timer = setTimer(() => { if (my === token) { timer = null; stepExchange(); } }, exchangeDelay);
+      return;
+    }
     const lp = game.lastPlay;
     if (lp && lp.status === 'open' && humanIds().includes(lp.by) && !rolls.has(lp.playId)) {
       rolls.set(lp.playId, cpuWantsChallenge(game, humanIds(), { rng, rate: challengeRate }));
@@ -78,6 +86,20 @@ export function createSoloNet(opts = {}) {
     if (r.error) return r.error;
     game = r.state;
     return null;
+  }
+
+  /** カード交換で、まだ渡していない上位の CPU の組 */
+  function cpuGivers() {
+    if (game?.phase !== 'exchange' || !game.exchange) return [];
+    return game.exchange.pairs.filter(p => !p.done && isCpu(p.rich));
+  }
+
+  /** 上位の CPU が、いちばん弱いカードを渡す（全員済めば本番が始まる） */
+  function stepExchange() {
+    for (const p of cpuGivers()) {
+      if (apply({ type: 'give', pid: p.rich, cardIds: chooseCpuGive(game, p.rich, p.count) }) !== null) return;
+    }
+    publish();
   }
 
   /** CPU が1回動く（チャレンジ、または手番の動き） */
@@ -103,9 +125,10 @@ export function createSoloNet(opts = {}) {
     publish();
   }
 
-  function newGame() {
+  /** prev（前のゲーム）を渡すと、同じメンバーなのでカード交換から始まる（最初の手番は前の最下位） */
+  function newGame(prev = null) {
     rolls = new Map();
-    game = createGame({ settings: config.settings, players: room.members, rng, firstSeat: opts.firstSeat });
+    game = createGame({ settings: config.settings, players: room.members, rng, firstSeat: opts.firstSeat, prev });
     room.status = 'playing';
     publish();
   }
@@ -137,7 +160,7 @@ export function createSoloNet(opts = {}) {
     async rematch() {
       if (!room || !config) return ng('ゲームが始まっていません');
       cancelTimer();
-      newGame();
+      newGame(game);
       return ok();
     },
 
@@ -153,6 +176,8 @@ export function createSoloNet(opts = {}) {
     async play(cardIds) { return send({ type: 'play', pid: HUMAN_ID, cardIds }); },
     async pass() { return send({ type: 'pass', pid: HUMAN_ID }); },
     async challenge(playId) { return send({ type: 'challenge', pid: HUMAN_ID, playId }); },
+    /** カード交換：あなた（上位）が選んだカードを渡す */
+    async give(cardIds) { return send({ type: 'give', pid: HUMAN_ID, cardIds }); },
   };
   return api;
 

@@ -45,6 +45,15 @@ async function playToEnd(e, { challengeAlways = false } = {}) {
   while (e.view.pub.phase !== 'finished') {
     assert.ok(++guard < 20000, '終わらない（ハング）');
     const { pub } = e.view;
+    if (pub.phase === 'exchange') {
+      // カード交換：あなたが上位でまだ渡していなければ、手札の先頭から渡す。ほかは CPU のタイマーを進める
+      const mine = pub.exchange.pairs.find(p => p.rich === 'p1' && !p.done);
+      if (mine) {
+        const r = await e.net.give(e.view.hand.slice(0, mine.count).map(c => c.id));
+        assert.equal(r.ok, true, r.error);
+      } else e.pump();
+      continue;
+    }
     if (challengeAlways && canChallenge(pub, 'p1')) {
       await e.net.challenge(pub.lastPlay.playId);
       continue;
@@ -239,7 +248,7 @@ test('「もう一度」は同じ設定でもう1ゲーム、leave はトップ�
   const settings = e.view.room.settings;
   await playToEnd(e);
   assert.equal((await e.net.rematch()).ok, true);
-  assert.equal(e.view.pub.phase, 'playing');
+  assert.equal(e.view.pub.phase, 'exchange', '2ゲーム目はカード交換から');
   assert.deepEqual(e.view.room.settings, settings);
   assert.equal(e.view.room.members.length, 4);
   assert.equal(e.view.pub.finished.length, 0);
@@ -264,4 +273,87 @@ test('leave：途中でやめても、あとから CPU が動いたりしない'
   await e.net.leave();
   assert.equal(e.queue.length, 0);
   assert.equal(e.view.room, null);
+});
+
+// ---------- カード交換（2ゲーム目から） ----------
+test('カード交換：2〜5人で、2ゲーム目・3ゲーム目も交換を含めて最後まで終わる（反則なし／よく）', async () => {
+  for (const opp of [1, 2, 3, 4]) {
+    for (const foul of ['none', 'often']) {
+      const e = env({ seed: 20 + opp });
+      await e.net.start({ name: 'あ', opponents: opp, foul });
+      let v = await playToEnd(e);
+      for (let round = 2; round <= 3; round++) {
+        const loser = v.pub.finished[v.pub.finished.length - 1];
+        assert.equal((await e.net.rematch()).ok, true);
+        assert.equal(e.view.pub.phase, 'exchange');
+        assert.equal(Object.values(e.view.pub.handCounts).reduce((a, b) => a + b, 0), opp + 1 <= 3 ? 27 : 54);
+        // 交換を済ませる（あなたが上位なら手札の先頭から渡す。CPU はタイマーで渡す）
+        for (let guard = 0; e.view.pub.phase === 'exchange'; guard++) {
+          assert.ok(guard < 20, '交換が終わらない');
+          const mine = e.view.pub.exchange.pairs.find(p => p.rich === 'p1' && !p.done);
+          if (mine) assert.equal((await e.net.give(e.view.hand.slice(0, mine.count).map(c => c.id))).ok, true);
+          else e.pump();
+        }
+        assert.equal(e.view.pub.turn, loser, '最初の手番は前の最下位');
+        assert.equal(e.view.pub.revolution, false);
+        v = await playToEnd(e);
+        assert.equal(v.pub.standings.length, opp + 1);
+      }
+    }
+  }
+});
+
+/** 4人で1ゲーム終えて「もう一度」。あなた（p1）の順位が place（1始まり）になる種を探す */
+async function exchangeAs(place) {
+  for (let seed = 1; seed < 200; seed++) {
+    const e = env({ seed });
+    await e.net.start({ name: 'あ', opponents: 3, foul: 'none' });
+    const v = await playToEnd(e);
+    if (v.pub.finished.indexOf('p1') !== place - 1) continue;
+    const prev = v.pub.finished.slice();
+    await e.net.rematch();
+    return { e, prev };
+  }
+  throw new Error('種が見つからない');
+}
+
+test('カード交換：あなたが1位なら、2枚もらい、手札から2枚選んで渡す。CPU 同士の組は CPU が自動で渡す', async () => {
+  const { e, prev } = await exchangeAs(1);
+  const { pub, hand, exchange } = e.view;
+  assert.deepEqual(pub.exchange.pairs.map(p => [p.rich, p.poor, p.count]), [['p1', prev[3], 2], [prev[1], prev[2], 1]]);
+  assert.equal(exchange.got.length, 2, 'もらったカード（自分にだけ見える）');
+  assert.deepEqual(hand.slice(-2).map(c => c.id), exchange.got, 'もらったカードは手札の右端');
+  assert.equal(e.queue.length, 1, 'CPU 同士の組のタイマー');
+  // 枚数違いは断られる
+  assert.equal((await e.net.give([hand[0].id])).ok, false);
+  // CPU 同士の組が先に済む
+  e.pump();
+  assert.equal(e.view.pub.exchange.pairs[1].done, true);
+  assert.equal(e.view.pub.phase, 'exchange', 'あなたが渡すまで始まらない（時間切れはない）');
+  assert.equal(e.queue.length, 0);
+  // もらったカードをそのまま返すこともできる
+  assert.equal((await e.net.give(exchange.got)).ok, true);
+  assert.equal(e.view.pub.phase, 'playing');
+  assert.equal(e.view.pub.turn, prev[3]);
+  assert.equal(e.view.exchange, null);
+});
+
+test('カード交換：あなたが最下位なら、強いカード2枚が自動で取られ、CPU が弱いカード2枚を渡すと本番へ', async () => {
+  const { e, prev } = await exchangeAs(4);
+  const { pub, exchange, hand } = e.view;
+  const pair = pub.exchange.pairs[0];
+  assert.deepEqual([pair.rich, pair.poor, pair.count], [prev[0], 'p1', 2]);
+  assert.equal(exchange.gave.length, 2, '取られたカード（自分にだけ見える）');
+  assert.equal(exchange.got.length, 0);
+  assert.ok(hand.every(c => !exchange.gave.includes(c.id)));
+  assert.equal((await e.net.give([hand[0].id, hand[1].id])).ok, false, '下位の人は渡せない');
+  assert.equal(e.queue.length, 1);
+  assert.equal(e.queue[0].ms, 2500, 'CPU は少し待ってから渡す');
+  e.pump();
+  const v = e.view;
+  assert.equal(v.pub.phase, 'playing');
+  assert.equal(v.pub.turn, 'p1', '前の最下位（あなた）から');
+  assert.equal(v.hand.length, hand.length + 2);
+  assert.equal(Object.values(v.pub.handCounts).reduce((a, b) => a + b, 0), 54, '合計は配った枚数のまま');
+  assert.equal(v.pub.handCounts.p1, hand.length + 2, '交換で減った2枚が戻る（もらったカードは手札の右端）');
 });

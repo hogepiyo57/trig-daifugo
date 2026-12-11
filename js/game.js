@@ -1,7 +1,7 @@
 // 三角比大富豪 — 進行役（通信方式を知らない純粋なロジック）
 // 状態 state と操作 action を受け取り、新しい状態を返す。
 // 状態はカードIDだけで持つ（そのまま JSON / Firebase に置ける形）。
-import { makeDeck, shuffle, deal, cardFromId, cardLabel } from './cards.js';
+import { makeDeck, shuffle, deal, cardFromId, cardLabel, strongestCards } from './cards.js';
 import { evaluatePlay, judgePlay, MAX_PLAY } from './rules.js';
 
 export const TITLES = {
@@ -29,11 +29,40 @@ export function normalizeSettings(s = {}) {
 
 const clone = o => JSON.parse(JSON.stringify(o));
 
+// ---- カード交換（2ゲーム目から） ----
+
+/**
+ * 前のゲームの順位（1位から順のID）。交換と最初の手番に使う。
+ * 前のゲームが終わっていない・順位が欠けている・メンバーが変わった（人が抜けた・入った）ときは null。
+ */
+export function previousRanking(prev, players) {
+  if (!prev || prev.phase !== 'finished' || !Array.isArray(prev.finished) || !Array.isArray(prev.seats)) return null;
+  const ids = players.map(p => p.id);
+  const fin = prev.finished;
+  if (fin.length !== ids.length || prev.seats.length !== ids.length || new Set(fin).size !== fin.length) return null;
+  if (!ids.every(id => fin.includes(id))) return null;
+  return fin.slice();
+}
+
+/**
+ * 交換の組（順位 ranking は1位から順のID）。rich が上位（もらって、選んで渡す）、poor が下位（強いカードを自動で取られる）。
+ *  2人：1位⇄2位（1枚）／3人：1位⇄3位（1枚）／4人：1位⇄4位（2枚）・2位⇄3位（1枚）／5人：1位⇄5位（2枚）・2位⇄4位（1枚）
+ */
+export function exchangePairs(ranking) {
+  const n = ranking.length;
+  const last = ranking[n - 1];
+  if (n === 2 || n === 3) return [{ rich: ranking[0], poor: last, count: 1 }];
+  if (n === 4 || n === 5) return [{ rich: ranking[0], poor: last, count: 2 }, { rich: ranking[1], poor: ranking[n - 2], count: 1 }];
+  return [];
+}
+
 /**
  * ゲームを作る
- * @param {{settings, players:[{id,name}], rng?:()=>number, firstSeat?:number}} opt
+ * prev（前のゲームの状態）を渡すと、順位が分かりメンバーが同じとき、カード交換の場面（phase:'exchange'）から始める。
+ * そのとき最初の手番は前のゲームの最下位（firstSeat は使わない）。
+ * @param {{settings, players:[{id,name}], rng?:()=>number, firstSeat?:number, prev?:object}} opt
  */
-export function createGame({ settings, players, rng = Math.random, firstSeat }) {
+export function createGame({ settings, players, rng = Math.random, firstSeat, prev = null }) {
   const st = normalizeSettings(settings);
   if (players.length < 2) throw new Error('2人以上が必要です');
   if (players.length > 5) throw new Error('5人までです');
@@ -41,13 +70,27 @@ export function createGame({ settings, players, rng = Math.random, firstSeat }) 
   const dealt = deal(deck, players.length);
   const hands = {}, revealed = {};
   players.forEach((p, i) => { hands[p.id] = dealt[i].map(c => c.id); revealed[p.id] = []; });
-  const start = firstSeat ?? Math.floor(rng() * players.length);
+  const ranking = previousRanking(prev, players);
+  const start = ranking ? players.findIndex(p => p.id === ranking[ranking.length - 1]) : (firstSeat ?? Math.floor(rng() * players.length));
+  let exchange = null;
+  if (ranking) {
+    // 下位の人の、いちばん強いカードを上位の人へ（もらったカードは手札の右端に入る）
+    const pairs = exchangePairs(ranking).map(p => {
+      const taken = strongestCards(hands[p.poor], p.count);
+      hands[p.poor] = hands[p.poor].filter(id => !taken.includes(id));
+      hands[p.rich] = [...hands[p.rich], ...taken];
+      return { ...p, taken, given: null, done: false };
+    });
+    exchange = { pairs };
+  }
   return {
     settings: st,
     seats: players.map(p => ({ id: p.id, name: p.name })),
     hands,
-    phase: 'playing',            // playing | lastCall | finished
-    turn: players[start].id,
+    phase: exchange ? 'exchange' : 'playing',   // exchange | playing | lastCall | finished
+    turn: exchange ? null : players[start].id,
+    firstTurn: players[start].id,  // 交換が終わったら、この人から
+    exchange,                      // { pairs:[{ rich, poor, count, taken, given, done }] } | null（taken・given は当人だけに見せる）
     field: null,                 // { cardIds, count, rank, allJoker, by, playId }
     revolution: false,
     passed: {},
@@ -199,7 +242,14 @@ function doPlay(s, pid, cardIds) {
     s.revolution = !s.revolution;
     setNotice(s, { type: 'revolution', text: s.revolution ? '革命！ 強さが逆になりました' : '革命返し！ 強さが元に戻りました' });
   }
-  advance(s, pid);
+  if (cards.length === 1 && cards[0].joker) {
+    // ジョーカー（tan 90°）の1枚出しは、1枚出しでの最強。誰も勝てないので、すぐに場を流し、出した人がもう一度出す
+    clearField(s);
+    setNotice(s, { type: 'flow', text: 'ジョーカー（tan 90°）で場が流れました' });
+    if (s.hands[pid].length > 0 && !s.skip[pid]) s.turn = pid; else advance(s, pid);
+  } else {
+    advance(s, pid);
+  }
   checkEnd(s);
   return null;
 }
@@ -274,9 +324,45 @@ function doChallenge(s, pid, playId) {
   return null;
 }
 
+/** カード交換：上位の人（rich）が、選んだカードを下位の人に渡す。全員が渡し終えたら本番を始める */
+function doGive(s, pid, cardIds) {
+  if (s.phase !== 'exchange' || !s.exchange) return 'いまはカードを渡せません';
+  const pair = s.exchange.pairs.find(p => p.rich === pid);
+  if (!pair) return 'あなたが渡すカードはありません';
+  if (pair.done) return 'もう渡しました';
+  if (!Array.isArray(cardIds) || cardIds.length !== pair.count) return `渡すカードを${pair.count}枚選んでください`;
+  if (!cardIds.every(id => typeof id === 'string')) return '手札にないカードです';
+  if (new Set(cardIds).size !== cardIds.length) return '同じカードが重なっています';
+  const hand = s.hands[pid] || [];
+  if (!cardIds.every(id => hand.includes(id))) return '手札にないカードです';
+  s.hands[pid] = hand.filter(id => !cardIds.includes(id));
+  s.hands[pair.poor] = [...(s.hands[pair.poor] || []), ...cardIds];
+  pair.given = cardIds.slice();
+  pair.done = true;
+  if (s.exchange.pairs.every(p => p.done)) {
+    s.phase = 'playing';
+    s.turn = s.firstTurn;
+    setNotice(s, { type: 'exchanged', text: 'カード交換が終わりました' });
+  }
+  return null;
+}
+
+/**
+ * 当人だけに見せる交換の中身（もらったカード・渡したカードのID）。交換の場面で、組に入っている人だけ。ほかは null
+ * @returns {{ got: string[], gave: string[] } | null}
+ */
+export function privateExchange(s, pid) {
+  if (s?.phase !== 'exchange' || !s.exchange) return null;
+  const p = s.exchange.pairs.find(x => x.rich === pid || x.poor === pid);
+  if (!p) return null;
+  return p.rich === pid
+    ? { got: p.taken.slice(), gave: (p.given || []).slice() }
+    : { got: (p.given || []).slice(), gave: p.taken.slice() };
+}
+
 /**
  * 操作を適用する。元の state は変更しない。
- * action: { type:'play', pid, cardIds } | { type:'pass', pid } | { type:'challenge', pid, playId }
+ * action: { type:'play', pid, cardIds } | { type:'pass', pid } | { type:'challenge', pid, playId } | { type:'give', pid, cardIds }
  * @returns {{ state, error: string|null }}
  */
 export function applyAction(state, action) {
@@ -286,6 +372,7 @@ export function applyAction(state, action) {
     case 'play': error = doPlay(s, action.pid, action.cardIds); break;
     case 'pass': error = doPass(s, action.pid); break;
     case 'challenge': error = doChallenge(s, action.pid, action.playId); break;
+    case 'give': error = doGive(s, action.pid, action.cardIds); break;
     default: error = '不明な操作です';
   }
   return error ? { state, error } : { state: s, error: null };
@@ -315,6 +402,9 @@ export function publicState(s) {
     notice: s.notice,
     event: s.event,
     standings: s.phase === 'finished' ? standings(s) : null,
+    // 交換の場面：だれとだれが何枚交換するか、済んだか（カードIDは載せない）
+    exchange: s.phase === 'exchange' && s.exchange
+      ? { pairs: s.exchange.pairs.map(p => ({ rich: p.rich, poor: p.poor, count: p.count, done: !!p.done })) } : null,
   };
 }
 

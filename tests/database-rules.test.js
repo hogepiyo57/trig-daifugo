@@ -399,3 +399,20 @@ test('meta/settings：zeroCut は真偽値だけ。必須項目が欠けたり�
   // 他人は作れない
   ng(attempt(createWorld(), 'B', 'rooms/7777/meta', metaWith({ ...BASE })));
 });
+
+// ---------- カード交換の操作 give（追加のみ。古い版の play / pass / challenge はそのまま） ----------
+test('actions の type：give が許可され、知らない type は拒否のまま。cardIds は4枚（0〜3）まで', () => {
+  const w = world({ hostConnected: true, goneFor: null });
+  const at = 'rooms/1234/actions/B/k1';
+  has(room().actions.$uid.$key.type['.validate'], 'play|pass|challenge|give');
+  ok(attempt(w, 'B', at, { type: 'give', cardIds: ['s1-sin30', 'J1'], at: SV }));
+  ok(attempt(w, 'B', at, { type: 'give', cardIds: ['s1-sin30'], at: SV }));
+  for (const type of ['play', 'pass', 'challenge']) ok(attempt(w, 'B', at, { type, at: SV }), `${type} は今までどおり`);
+  ok(attempt(w, 'B', at, { type: 'challenge', playId: 3, at: SV }));
+  for (const type of ['hack', 'gives', 'give ', 'GIVE', '']) ng(attempt(w, 'B', at, { type, at: SV }));
+  ng(attempt(w, 'B', at, { type: 'give', cardIds: ['a', 'b', 'c', 'd', 'e'], at: SV }), '5枚目（$i=4）は拒否');
+  ng(attempt(w, 'B', at, { type: 'give', cardIds: ['s1-sin30-xxxxxxxx'], at: SV }), '長すぎるID');
+  ng(attempt(w, 'B', at, { type: 'give', cardIds: ['J1'], at: 1 }), '時刻の偽装');
+  ng(attempt(w, 'C', 'rooms/1234/actions/B/k1', { type: 'give', cardIds: ['J1'], at: SV }), '他人の操作');
+  ng(attempt(w, 'B', at, { type: 'give', cardIds: ['J1'], at: SV, to: 'H' }), '知らない項目');
+});

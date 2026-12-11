@@ -8,7 +8,8 @@
 //   me:   いま操作している自分のID
 //   pub:  ゲームの公開状態（publicState）。待機中は null
 //   hand: 自分の手札（本人分だけ）
-import { createGame, applyAction, publicState, handOf, normalizeSettings } from './game.js';
+//   exchange: カード交換の場面で、自分がもらった・渡したカードのID { got, gave }（当人だけ）。ほかは null
+import { createGame, applyAction, publicState, handOf, normalizeSettings, privateExchange } from './game.js';
 
 export const NET_KIND = 'local';
 /** ホストの接続が切れてから、ほかの参加者がルームを削除できるようになるまでの時間（net.js と同じ） */
@@ -33,6 +34,7 @@ export function createNet() {
     me,
     pub: game ? publicState(game) : null,
     hand: game && me ? handOf(game, me) : [],
+    exchange: game && me ? privateExchange(game, me) : null,
   });
   const emit = () => { const v = view(); listeners.forEach(cb => cb(v)); };
   const ok = (extra = {}) => ({ ok: true, ...extra });
@@ -95,9 +97,10 @@ export function createNet() {
       return ok();
     },
 
+    /** もう一度：同じメンバーなら、前のゲームの順位でカード交換から始める */
     async rematch() {
       if (!room) return ng('ルームがありません');
-      game = createGame({ settings: room.settings, players: room.members });
+      game = createGame({ settings: room.settings, players: room.members, prev: game });
       room.status = 'playing';
       emit();
       return ok();
@@ -133,6 +136,8 @@ export function createNet() {
     async play(cardIds) { return send({ type: 'play', pid: me, cardIds }); },
     async pass() { return send({ type: 'pass', pid: me }); },
     async challenge(playId) { return send({ type: 'challenge', pid: me, playId }); },
+    /** カード交換：選んだカードを渡す */
+    async give(cardIds) { return send({ type: 'give', pid: me, cardIds }); },
 
     // ---- ローカル版だけの開発用機能 ----
     dev: {

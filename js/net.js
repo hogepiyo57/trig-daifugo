@@ -16,15 +16,17 @@
 //                   disconnectedAt：接続が切れた時刻（サーバ時刻）。つながっている間は無い。ホストの分は「ホスト不在の救済」に使う
 //   pub             publicState() の JSON 文字列（ホストだけが書く）
 //   hands/{uid}     本人の手札（カードIDの配列）の JSON 文字列（本人だけが読む・ホストだけが書く）
+//                   カード交換の場面で組に入っている人だけ { hand:[…], got:[…], gave:[…] }（もらった・渡したカード）の形にする
 //   hostState       ゲームの全状態の JSON 文字列（ホストだけが読み書き）
-//   actions/{uid}/{key}  { type, cardIds?, playId?, at:サーバ時刻 }（本人が書き、ホストが読んで消す）
+//   actions/{uid}/{key}  { type:'play'|'pass'|'challenge'|'give', cardIds?, playId?, at:サーバ時刻 }（本人が書き、ホストが読んで消す）
 //   results/{uid}/{key}  { ok, error? }（ホストが書き、本人が読んで消す）
 //
 // subscribe(cb) で受け取る view:
-//   { room, me, pub, hand, conn }
+//   { room, me, pub, hand, exchange, conn }
+//   exchange: カード交換の場面で、自分がもらった・渡したカードのID { got, gave }（形を確かめたIDだけ）。ほかは null
 //   room: { code, hostId, settings, status, gameNo, members:[{id,name,seat,connected}] } | null
 //   conn: { ready, online, error, message, kind, seq }（通信の状態とお知らせ）
-import { createGame, applyAction, publicState, handOf, normalizeSettings } from './game.js';
+import { createGame, applyAction, publicState, handOf, normalizeSettings, privateExchange } from './game.js';
 import { safeCard } from './safe-view.js';
 
 export const NET_KIND = 'firebase';
@@ -39,12 +41,30 @@ export const ROOM_DELETED_MESSAGE = 'ルームを削除しました';
 /** ホストの接続が切れてから、ほかの参加者がルームを削除できるようになるまでの時間（database.rules.json の 60000 と同じ） */
 export const HOST_ABSENT_MS = 60000;
 const slotPath = n => `roomSlots/${n}`;
-const ACTION_TYPES = ['play', 'pass', 'challenge'];
+const ACTION_TYPES = ['play', 'pass', 'challenge', 'give'];
 
 const parseJson = s => {
   if (typeof s !== 'string') return null;
   try { return JSON.parse(s); } catch { return null; }
 };
+
+/** hands/{uid} に置く文字列：ふだんはカードIDの配列。交換の場面で組に入っている人だけ、もらった・渡したカードも添える */
+export function handJson(g, id) {
+  const ids = g.hands[id] || [];
+  const ex = privateExchange(g, id);
+  return JSON.stringify(ex ? { hand: ids, got: ex.got, gave: ex.gave } : ids);
+}
+
+/** hands/{uid} の中身を読む（配列でも、交換つきの形でも）。{ ids, exchange } */
+export function parseHand(v) {
+  const j = parseJson(v);
+  if (Array.isArray(j)) return { ids: j, exchange: null };
+  if (j && typeof j === 'object' && Array.isArray(j.hand)) {
+    const ok = x => (Array.isArray(x) ? x.filter(id => safeCard(id)) : []);
+    return { ids: j.hand, exchange: { got: ok(j.got), gave: ok(j.gave) } };
+  }
+  return { ids: null, exchange: null };
+}
 /** pub に置く文字列：publicState() に、何回目のゲームか（gameNo）を添える */
 const pubJson = (g, gameNo) => JSON.stringify({ ...publicState(g), gameNo });
 const errText = e => (e && (e.code || e.message)) || String(e);
@@ -66,11 +86,11 @@ export function orderActions(val) {
 /** データベースに置かれた操作を game.js の action に直す（中身の検証もする） */
 export function toGameAction(a) {
   if (!ACTION_TYPES.includes(a?.type)) return { error: '不明な操作です' };
-  if (a.type === 'play') {
+  if (a.type === 'play' || a.type === 'give') {
     const raw = a.cardIds;
     const ids = Array.isArray(raw) ? raw : (raw && typeof raw === 'object' ? Object.values(raw) : []);
     if (!ids.every(x => typeof x === 'string')) return { error: '不明なカードです' };
-    return { action: { type: 'play', pid: a.uid, cardIds: ids } };
+    return { action: { type: a.type, pid: a.uid, cardIds: ids } };
   }
   if (a.type === 'pass') return { action: { type: 'pass', pid: a.uid } };
   if (!Number.isInteger(a.playId)) return { error: 'チャレンジの対象がわかりません' };
@@ -110,6 +130,7 @@ export function createNet({ backend, storage = defaultStorage(), random = Math.r
   let members = null;
   let pub = null;
   let handIds = null;
+  let handEx = null;            // カード交換の場面で、自分がもらった・渡したカード { got, gave }
   let roomUnsubs = [];
   let connUnsub = null;
   let offsetUnsub = null;
@@ -148,6 +169,7 @@ export function createNet({ backend, storage = defaultStorage(), random = Math.r
       // 手札は形の正しいカードIDだけを使う（ホストが細工した値で画面が止まらないように）
       hand: showGame && Array.isArray(handIds)
         ? handOf({ hands: { [me]: handIds.filter(id => safeCard(id)) }, revolution: !!pub.revolution }, me) : [],
+      exchange: showGame && pub.phase === 'exchange' && handEx ? { got: handEx.got.slice(), gave: handEx.gave.slice() } : null,
       conn: { ...conn },
     };
   }
@@ -248,7 +270,9 @@ export function createNet({ backend, storage = defaultStorage(), random = Math.r
     // 自分の手札だけを購読する（他人の hands/{uid} は一度も読まない）
     roomUnsubs.push(fb.onValue(`${b}/hands/${me}`, v => {
       if (code !== c) return;
-      handIds = parseJson(v);
+      const h = parseHand(v);
+      handIds = h.ids;
+      handEx = h.exchange;
       emit();
     }, onListenError));
     roomUnsubs.push(fb.onValue(`${b}/results/${me}`, v => {
@@ -264,7 +288,7 @@ export function createNet({ backend, storage = defaultStorage(), random = Math.r
     stopHost();
     for (const [, p] of pending) { clearTimeout(p.timer); p.resolve(ng('ルームから出ました')); }
     pending.clear();
-    code = null; meta = null; members = null; pub = null; handIds = null;
+    code = null; meta = null; members = null; pub = null; handIds = null; handEx = null;
     closingMessage = null;
   }
 
@@ -360,22 +384,27 @@ export function createNet({ backend, storage = defaultStorage(), random = Math.r
   function stateWrites(h, g) {
     const upd = { hostState: JSON.stringify(g), pub: pubJson(g, h.gameNo) };
     for (const p of g.seats) {
-      const j = JSON.stringify(g.hands[p.id] || []);
+      const j = handJson(g, p.id);
       if (h.lastHands[p.id] !== j) { upd[`hands/${p.id}`] = j; h.lastHands[p.id] = j; }
     }
     if (g.phase === 'finished' && meta?.status !== 'finished') upd['meta/status'] = 'finished';
     return upd;
   }
 
-  async function newGame(h) {
+  /**
+   * 新しいゲームを配る。rematch（結果画面の「もう一度」）で、前のゲームが終わっていて同じメンバーなら、
+   * カード交換の場面から始める（下位の人の強いカードは、ここで上位の人の手札へ移す）
+   */
+  async function newGame(h, { rematch = false } = {}) {
     const [ms, m] = await Promise.all([fb.get(`${base(h.code)}/members`), fb.get(`${base(h.code)}/meta`)]);
     if (!m) return ng('ルームがありません');
     const players = memberList(ms).map(p => ({ id: p.id, name: p.name }));
     if (players.length < 2) return ng('2人以上で開始できます');
-    const g = createGame({ settings: normalizeSettings(m.settings), players, rng });
+    const prev = rematch && h.game?.phase === 'finished' ? h.game : null;
+    const g = createGame({ settings: normalizeSettings(m.settings), players, rng, prev });
     const hands = {};
     h.lastHands = {};
-    for (const p of players) { hands[p.id] = JSON.stringify(g.hands[p.id]); h.lastHands[p.id] = hands[p.id]; }
+    for (const p of players) { hands[p.id] = handJson(g, p.id); h.lastHands[p.id] = hands[p.id]; }
     h.game = g;
     h.gameNo = (Number(m.gameNo) || 0) + 1;
     h.done.clear();
@@ -604,7 +633,7 @@ export function createNet({ backend, storage = defaultStorage(), random = Math.r
       if (!code || !meta) return ng('ルームがありません');
       if (meta.hostUid !== me || !host) return ng('「もう一度」はホストが始めます。少し待ってください');
       const h = host;
-      return schedule(h, () => newGame(h)).catch(err => ng(`開始できませんでした（${errText(err)}）`));
+      return schedule(h, () => newGame(h, { rematch: true })).catch(err => ng(`開始できませんでした（${errText(err)}）`));
     },
 
     /** （ホストだけ）ゲームを途中で打ち切り、全員を待機室に戻す。ルームは残る */
@@ -648,6 +677,8 @@ export function createNet({ backend, storage = defaultStorage(), random = Math.r
     async play(cardIds) { return send('play', { cardIds: Array.isArray(cardIds) ? cardIds.slice() : [] }); },
     async pass() { return send('pass'); },
     async challenge(playId) { return send('challenge', { playId }); },
+    /** カード交換：選んだカードを渡す（自分が上位の組のときだけ、ホストが受け付ける） */
+    async give(cardIds) { return send('give', { cardIds: Array.isArray(cardIds) ? cardIds.slice() : [] }); },
 
     /** 購読をすべて止める（テストと、ページを離れるとき用。ルームの席はそのまま） */
     dispose() {

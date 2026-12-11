@@ -1,7 +1,7 @@
 // 三角比大富豪 — CPU の考え方（純粋関数。DOM にも通信にも触れない）
 // 1人用モード（solo-net.js）が、進行役の全状態（game.js の state）を渡して使う。
 // 乱数は引数で差し替えられる（テストで固定するため）。
-import { cardFromId } from './cards.js';
+import { cardFromId, weakestCards } from './cards.js';
 import { evaluatePlay, judgePlay, MAX_PLAY } from './rules.js';
 
 /** CPU の反則：わざと出せない組を出す確率の目安 */
@@ -24,6 +24,17 @@ export const CPU_TIMING = {
   afterHuman: 1500,   // 人間が直前に出した直後（チャレンジを押す余裕を残す）
   afterCpu: 3000,     // CPU が出した直後（反則かどうかに関係なく同じ。人間がチャレンジを押せるように、また待ち時間で反則が分からないように）
 };
+
+/** カード交換で、CPU が渡すカードを選ぶまでの時間（ms）。人間が交換の画面を読めるように少し長め */
+export const CPU_EXCHANGE_DELAY = 2500;
+
+/**
+ * カード交換で CPU（上位）が渡すカード：手札のうち、いちばん弱いカードを count 枚（もらったカードも候補）
+ * @returns {string[]}
+ */
+export function chooseCpuGive(game, pid, count) {
+  return weakestCards(game.hands[pid] ?? [], count);
+}
 
 /** CPU の名前（人数の上限4人ぶん） */
 export const CPU_NAMES = ['コンピュータ1', 'コンピュータ2', 'コンピュータ3', 'コンピュータ4'];

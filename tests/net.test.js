@@ -509,7 +509,7 @@ test('最後まで遊ぶ：結果・見逃された反則・もう一度', async
   assert.equal(w.server.read(`rooms/${code}/meta/gameNo`), 2);
   assert.equal(b.v.room.status, 'playing');
   assert.equal(b.v.room.gameNo, 2);
-  assert.equal(b.v.pub.phase, 'playing');
+  assert.equal(b.v.pub.phase, 'exchange', '2ゲーム目は同じメンバーなのでカード交換から');
   assert.equal(b.v.pub.gameNo, 2);
   assert.equal(all.reduce((n, p) => n + p.v.hand.length, 0), 27);
   // meta だけ先に次のゲームになっても、前のゲームの pub は見せない
@@ -710,4 +710,132 @@ test('ホスト不在：端末の時計が進んでいて画面が「削除で�
   await w.server.settle();
   assert.ok(w.server.read(`rooms/${code}/meta`), 'ルームは残る');
   assert.equal(c.v.room?.code, code, 'ルームに残ったまま');
+});
+
+// ---------- カード交換（2ゲーム目から） ----------
+async function playToEndNet(w, host, players) {
+  for (let i = 0; i < 400 && host.v.pub.phase !== 'finished'; i++) {
+    const tp = byId(players, host.v.pub.turn);
+    const r = host.v.pub.phase === 'lastCall' ? await tp.net.pass() : await tp.net.play([tp.v.hand[0].id]);
+    assert.equal(r.ok, true, r.error);
+    await w.server.settle();
+  }
+  assert.equal(host.v.pub.phase, 'finished');
+  return host.v.pub.finished.slice();
+}
+
+test('カード交換：もう一度で交換の場面。中身は当人だけ（hands/{uid}）、pub には組と済んだかだけ。不正な give は断る', async t => {
+  const w = makeWorld(t);
+  const { code, host, all } = await roomWith(w, ['h', 'b', 'c'], { maxPlayers: 3 });
+  await host.net.startGame();
+  await w.server.settle();
+  assert.equal(host.v.pub.exchange, null, '1ゲーム目は交換なし');
+  const rank = await playToEndNet(w, host, all);
+  assert.equal((await host.net.rematch()).ok, true);
+  await w.server.settle();
+  const [rich, mid, poor] = rank.map(id => byId(all, id));
+  for (const p of all) {
+    assert.equal(p.v.pub.phase, 'exchange');
+    assert.deepEqual(p.v.pub.exchange, { pairs: [{ rich: rich.uid, poor: poor.uid, count: 1, done: false }] });
+    assert.equal(p.v.pub.turn, null);
+  }
+  assert.equal(all.reduce((n, p) => n + p.v.hand.length, 0), 27, '交換しても合計は27枚');
+  // 交換の中身は当人だけ
+  assert.equal(rich.v.exchange.got.length, 1);
+  assert.deepEqual(rich.v.exchange.gave, []);
+  assert.deepEqual(poor.v.exchange.gave, rich.v.exchange.got, '下位から取られた札 = 上位がもらった札');
+  assert.equal(mid.v.exchange, null);
+  assert.equal(rich.v.hand[rich.v.hand.length - 1].id, rich.v.exchange.got[0], 'もらったカードは手札の右端');
+  assert.ok(Array.isArray(JSON.parse(w.server.read(`rooms/${code}/hands/${mid.uid}`))), '交換のない人の手札はふつうの配列');
+  // pub に手札・カードIDが載らない
+  const pubText = w.server.read(`rooms/${code}/pub`);
+  for (const p of all) for (const c of p.v.hand) assert.ok(!pubText.includes(c.id), `${c.id} が pub に載っている`);
+  // 不正な give は断られ、状態は変わらない
+  const hs = w.server.read(`rooms/${code}/hostState`);
+  assert.deepEqual(await poor.net.give([poor.v.hand[0].id]), { ok: false, error: 'あなたが渡すカードはありません' }, '下位の人');
+  assert.deepEqual(await mid.net.give([mid.v.hand[0].id]), { ok: false, error: 'あなたが渡すカードはありません' }, '組でない人');
+  assert.deepEqual(await rich.net.give(rich.v.hand.slice(0, 2).map(c => c.id)), { ok: false, error: '渡すカードを1枚選んでください' });
+  assert.deepEqual(await rich.net.give([poor.v.hand[0].id]), { ok: false, error: '手札にないカードです' }, '他人の札');
+  assert.deepEqual(await rich.net.play([rich.v.hand[0].id]), { ok: false, error: 'いまは出せません' });
+  await w.server.settle();
+  assert.equal(w.server.read(`rooms/${code}/hostState`), hs, '拒否で状態は変わらない');
+  // 上位が渡す → 本番。最初の手番は前の最下位
+  const give = rich.v.hand[0].id;
+  assert.deepEqual(await rich.net.give([give]), { ok: true });
+  await w.server.settle();
+  for (const p of all) {
+    assert.equal(p.v.pub.phase, 'playing');
+    assert.equal(p.v.pub.turn, poor.uid);
+    assert.equal(p.v.pub.exchange, null);
+    assert.equal(p.v.exchange, null);
+    assert.ok(Array.isArray(JSON.parse(w.server.read(`rooms/${code}/hands/${p.uid}`))), '本番では手札はふつうの配列に戻る');
+  }
+  assert.equal(poor.v.hand[poor.v.hand.length - 1].id, give, '渡したカードは相手の手札の右端');
+  assert.equal(all.reduce((n, p) => n + p.v.hand.length, 0), 27);
+  assert.deepEqual(await rich.net.give([rich.v.hand[0].id]), { ok: false, error: 'いまはカードを渡せません' }, '二重の give');
+  // 他人の手札を一度も読まない
+  for (const p of all) {
+    for (const { path } of p.client.readLog) {
+      const m = path.match(/\/hands\/([^/]+)/);
+      if (m) assert.equal(m[1], p.uid, `${p.uid} が ${path} を読んだ`);
+    }
+  }
+  // 本番はふつうに進む
+  assert.equal((await poor.net.play([poor.v.hand[0].id])).ok, true);
+});
+
+test('カード交換：結果画面で人が抜けたら、もう一度は交換なしで始まる', async t => {
+  const w = makeWorld(t);
+  const { host, others: [b, c], all } = await roomWith(w, ['h', 'b', 'c'], { maxPlayers: 3 });
+  await host.net.startGame();
+  await w.server.settle();
+  await playToEndNet(w, host, all);
+  assert.equal((await c.net.leave()).ok, true);
+  await w.server.settle();
+  assert.equal((await host.net.rematch()).ok, true);
+  await w.server.settle();
+  for (const p of [host, b]) {
+    assert.equal(p.v.pub.phase, 'playing', 'メンバーが変わったので交換なし');
+    assert.equal(p.v.pub.exchange, null);
+    assert.equal(p.v.exchange, null);
+  }
+  assert.equal(host.v.hand.length + b.v.hand.length, 27);
+});
+
+test('カード交換：交換中でもホストは「ゲームを終了する」で待機室に戻せる。ホスト不在の帯も出る', async t => {
+  const w = makeWorld(t);
+  const { code, host, others: [b], all } = await roomWith(w, ['h', 'b'], { maxPlayers: 2 });
+  await host.net.startGame();
+  await w.server.settle();
+  await playToEndNet(w, host, all);
+  await host.net.rematch();
+  await w.server.settle();
+  assert.equal(b.v.pub.phase, 'exchange');
+  // ホストが落ちれば、ほかの人の画面の救済が動く（交換中も）
+  host.client.goOffline();
+  await w.server.settle();
+  assert.equal(b.net.hostStatus().gone, true);
+  assert.deepEqual(await b.net.give([b.v.hand[0].id]), { ok: false, error: 'ホストが再接続中です。少し待ってください' });
+  host.client.goOnline();
+  await w.server.settle();
+  assert.deepEqual(await b.net.endGame(), { ok: false, error: 'ゲームを終了できるのはホストだけです' });
+  assert.deepEqual(await host.net.endGame(), { ok: true });
+  await w.server.settle();
+  assert.equal(w.server.read(`rooms/${code}/meta/status`), 'waiting');
+  for (const k of ['pub', 'hostState', 'hands', 'actions']) assert.equal(w.server.read(`rooms/${code}/${k}`), null);
+  for (const p of all) { assert.equal(p.v.pub, null); assert.equal(p.v.exchange, null); }
+  // 待機室からの開始は1ゲーム目と同じ（交換なし）
+  await host.net.startGame();
+  await w.server.settle();
+  assert.equal(b.v.pub.phase, 'playing');
+});
+
+test('toGameAction / parseHand：give は cardIds つき。手札は配列でも交換つきの形でも読め、細工したIDは捨てる', async () => {
+  const { parseHand } = await import('../js/net.js');
+  assert.deepEqual(toGameAction({ uid: 'a', type: 'give', cardIds: { 0: 'J1' } }).action, { type: 'give', pid: 'a', cardIds: ['J1'] });
+  assert.equal(toGameAction({ uid: 'a', type: 'give', cardIds: [1] }).error, '不明なカードです');
+  assert.deepEqual(parseHand('["s1-sin30"]'), { ids: ['s1-sin30'], exchange: null });
+  assert.deepEqual(parseHand(JSON.stringify({ hand: ['J1'], got: ['s1-sin30', '<img>'], gave: 'x' })), { ids: ['J1'], exchange: { got: ['s1-sin30'], gave: [] } });
+  assert.deepEqual(parseHand('{"x":1}'), { ids: null, exchange: null });
+  assert.deepEqual(parseHand(null), { ids: null, exchange: null });
 });

@@ -357,3 +357,29 @@ body:has(.host-gone-bar) .lobby { padding-top: calc(4vh + 48px); }
 body:has(.host-gone-bar) .game { padding-top: 50px; }
 body:has(.host-gone-bar) .game .devbar { top: 54px; }
 
+
+/* ---------- 革命中の表示 ---------- */
+/* 上の帯に「革命中」のバッジ。場の枠は朱色の実線にして、うっすら赤みをつける（離れた席からも分かるように） */
+.rev-badge {
+  align-self: center; flex: 0 0 auto;
+  background: #E8590C; color: var(--white); border: 2.5px solid var(--white); border-radius: 999px;
+  font-weight: 900; font-size: 1.1rem; letter-spacing: .12em; padding: .1em .9em .1em 1em; white-space: nowrap;
+}
+.game.revolution .field { border: 4px solid #FF7A3D; background: rgba(232, 89, 12, .16); }
+
+/* ---------- カード交換（2ゲーム目から） ---------- */
+.game.xchg { grid-template-rows: minmax(0, 1fr) auto auto; padding-top: 10px; }
+.xchg-center {
+  min-height: 0; overflow: auto;
+  border: 3px dashed rgba(255, 255, 255, .55); border-radius: 22px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 12px;
+  color: var(--white);
+  --cw: 64px; --ch: 92px; --cfs: 19px;
+}
+.xchg-title { margin: 0; font-size: 1.8rem; color: var(--joker); letter-spacing: .08em; }
+.xchg-pairs { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 14px; justify-content: center; font-weight: 800; font-size: .95rem; }
+.xchg-pairs li { background: rgba(255, 255, 255, .12); border: 2px solid rgba(255, 255, 255, .5); border-radius: 999px; padding: .1em .8em; display: flex; gap: .5em; align-items: center; }
+.xchg-state { font-size: .8rem; background: var(--orange); color: var(--navy); border-radius: 999px; padding: 0 .6em; }
+.xchg-state.done { background: var(--gray); }
+.xchg-msg { margin: 0; font-weight: 800; font-size: 1.15rem; text-align: center; }
+.xchg-cards { display: flex; gap: 8px; justify-content: center; }

@@ -7,6 +7,7 @@ import { createGame, applyAction } from '../js/game.js';
 import {
   FOUL_LEVELS, foulRateOf, normalizeFoulLevel, CPU_CHALLENGE_RATE, CPU_TIMING,
   legalPlays, weakestPlay, foulPlays, chooseCpuMove, cpuWantsChallenge, pickChallenger, cpuDelay,
+  chooseCpuGive, CPU_EXCHANGE_DELAY,
 } from '../js/cpu.js';
 
 const C = id => cardFromId(id);
@@ -195,4 +196,12 @@ test('cpuDelay：ふつう1秒、人間の出しの直後は1.5秒、CPU の出�
   k = act(k, { type: 'play', pid: 'c1', cardIds: ['s1-sin30'] });   // CPU の正しい出し
   assert.equal(cpuDelay(k, ['p1']), 3000, '正しい出しのあとも同じ（待ち時間で反則が分からない）');
   assert.equal(cpuDelay(h, ['p1'], { think: 0, afterHuman: 0, afterCpu: 0 }), 0, 'テストでは0に差し替えられる');
+});
+
+test('カード交換：CPU（上位）は、手札のうち一番弱いカードを枚数ぶん渡す（ジョーカーは最後）', () => {
+  const game = { hands: { c1: ['J1', 's1-tan60', 's1-cos180', 's1-sin30', 's1-tan120', 's1-tan135'] } };
+  assert.deepEqual(chooseCpuGive(game, 'c1', 2), ['s1-tan120', 's1-cos180'], '-√3、つぎに -1（同じ強さはID順）');
+  assert.deepEqual(chooseCpuGive(game, 'c1', 1), ['s1-tan120']);
+  assert.deepEqual(chooseCpuGive({ hands: { c1: ['J1', 's1-tan60'] } }, 'c1', 2), ['s1-tan60', 'J1']);
+  assert.equal(CPU_EXCHANGE_DELAY, 2500);
 });

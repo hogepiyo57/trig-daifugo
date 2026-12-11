@@ -159,6 +159,7 @@ function currentScreen() {
   if (V.room.status === 'waiting') return ui.forceJoin ? 'join' : 'wait';
   if (!V.pub) return 'wait';
   if (V.pub.phase === 'finished') return 'result';
+  if (V.pub.phase === 'exchange') return 'exchange';
   return 'game';
 }
 
@@ -329,7 +330,7 @@ function rulesHtml() {
       <ul>
         <li>場と同じ枚数で、場より強い「同じ値」の組を出します。枚数が場と違うと出せません。場が空なら、好きな同じ値の組を1〜4枚出せます。</li>
         <li>出せないときや出したくないときはパス。全員がパスすると場が流れ、最後に出した人から始めます。</li>
-        <li>ジョーカーは何の値にもなれます。ジョーカー1枚は、場の1枚出しに必ず勝てます。</li>
+        <li>ジョーカーは何の値にもなれます。ジョーカー1枚は、1枚出しでの最強です。出すとすぐに場が流れ、出した人がもう一度出せます。</li>
         <li>革命：同じ値を4枚以上出すと、強弱が逆になります。</li>
       </ul>
       <h3>チャレンジ</h3>
@@ -404,9 +405,11 @@ function gameHtml() {
   const canPass = myTurn && (lastCall || (pub.phase === 'playing' && !!pub.field));
   const meDone = finished.includes(me);
 
-  return `<main class="game">
+  // 革命中は、上に「革命中」のバッジを出し、場の枠の色を変える（もう一度革命が起きて元に戻れば消える）
+  return `<main class="game${pub.revolution ? ' revolution' : ''}">
     <div class="topbar">
       ${myTurn ? '<div class="turn-band">あなたの番</div>' : ''}
+      ${pub.revolution ? '<div class="rev-badge">革命中</div>' : ''}
       <div class="opts">革命：<b>${pub.revolution ? 'オン（強弱が逆）' : 'オフ'}</b>　ヒント：<b>${esc(hintLabel(st.hint))}</b>${st.revolution ? '' : '　（革命なし）'}</div>
       ${lastCall ? '<div class="last-call">最後の出しです。チャレンジするか、パスで確定</div>' : ''}
     </div>
@@ -430,6 +433,66 @@ function gameHtml() {
       <div class="hand-btns">
         <button class="btn" data-act="pass" ${canPass ? '' : 'disabled'}>${lastCall ? 'パス（確定）' : 'パス'}</button>
         <button class="btn primary" data-act="play" ${canPlay ? '' : 'disabled'}>出す（${num(n)}枚）</button>
+      </div>
+    </div>
+    ${devBarHtml()}
+  </main>`;
+}
+
+/** カード交換の組（pub の値。形を確かめてから使う） */
+const exchangePairsOf = pub => arr(obj(pub?.exchange).pairs).map(p => obj(p));
+/** カード交換で、自分がまだ渡していない上位の組（無ければ null） */
+function myGivePair() {
+  if (V?.pub?.phase !== 'exchange') return null;
+  return exchangePairsOf(V.pub).find(p => p.rich === V.me && !p.done) ?? null;
+}
+
+/** カード交換の画面（2ゲーム目から。対戦画面と同じ卓の色） */
+function exchangeHtml() {
+  const pub = V.pub, me = V.me;
+  const st = normalizeSettings(obj(pub.settings));
+  const showValue = st.hint === 'value';
+  const pairs = exchangePairsOf(pub);
+  const mine = pairs.find(p => p.rich === me || p.poor === me);
+  const ex = obj(V.exchange);
+  const got = safeCards(ex.got), gave = safeCards(ex.gave);
+  const giving = myGivePair();
+  const rowOf = cs => `<div class="xchg-cards">${cs.map(c => cardHtml(c, { showValue })).join('')}</div>`;   // cs は safeCards を通したカード
+  let msg;
+  if (!mine) {
+    msg = '<p class="xchg-msg">交換はありません。ほかの人の交換を待っています</p>';
+  } else if (mine.rich === me) {
+    msg = `<p class="xchg-msg">${esc(nameOf(mine.poor))}さんから、強いカード${num(mine.count)}枚をもらいました</p>${rowOf(got)}`
+      + (giving
+        ? `<p class="xchg-msg">${esc(nameOf(mine.poor))}さんに渡すカード（${num(mine.count)}枚）を、手札から選ぶ</p>`
+        : `<p class="xchg-msg">${esc(nameOf(mine.poor))}さんに渡しました。ほかの人の交換を待っています</p>${rowOf(gave)}`);
+  } else {
+    msg = `<p class="xchg-msg">${esc(nameOf(mine.rich))}さんに、強いカード${num(mine.count)}枚を渡しました</p>${rowOf(gave)}`
+      + (mine.done
+        ? `<p class="xchg-msg">${esc(nameOf(mine.rich))}さんから${num(mine.count)}枚もらいました。ほかの人の交換を待っています</p>${rowOf(got)}`
+        : `<p class="xchg-msg">${esc(nameOf(mine.rich))}さんが渡すカードを選んでいます</p>`);
+  }
+  // だれとだれが交換しているか（名前だけ。カードは載せない）
+  const list = pairs.map(p => `<li>${esc(nameOf(p.rich))} ⇄ ${esc(nameOf(p.poor))}（${num(p.count)}枚）${p.done ? '<span class="xchg-state done">済</span>' : '<span class="xchg-state">交換中</span>'}</li>`).join('');
+  const hand = applyOrder(V.hand, ui.handOrders.get(me));
+  const handHtml = hand.map(c => cardHtml(c, { selectable: true, selected: !!giving && ui.selected.has(c.id), showValue })).join('');
+  const n = ui.selected.size;
+  const canGive = !!giving && n === num(giving.count);
+  return `<main class="game xchg">
+    <div class="xchg-center">
+      <h2 class="xchg-title">カード交換</h2>
+      <ul class="xchg-pairs">${list}</ul>
+      ${msg}
+    </div>
+    <div class="me-line">
+      <span>${esc(nameOf(me))}（あなた）</span>
+      <span>残り ${num(hand.length)}枚</span>
+      ${V.room && V.room.hostId === me ? `<button class="btn small end-game" data-act="end-game">${endLabel()}</button>` : ''}
+    </div>
+    <div class="hand-row">
+      <div class="hand">${handHtml}</div>
+      <div class="hand-btns">
+        ${giving ? `<button class="btn primary" data-act="give" ${canGive ? '' : 'disabled'}>渡す（${num(n)}枚）</button>` : ''}
       </div>
     </div>
     ${devBarHtml()}
@@ -564,11 +627,11 @@ function render() {
   // 手札をドラッグしている間は、描き直さない（つかんだカードが消えて操作が途切れるため）。離したあとに描き直す
   if (drag?.active) return;
   const scr = currentScreen();
-  const html = { top: topHtml, setup: setupHtml, solo: soloSetupHtml, join: joinHtml, rules: rulesHtml, wait: waitHtml, game: gameHtml, result: resultHtml }[scr]();
+  const html = { top: topHtml, setup: setupHtml, solo: soloSetupHtml, join: joinHtml, rules: rulesHtml, wait: waitHtml, game: gameHtml, exchange: exchangeHtml, result: resultHtml }[scr]();
   const host = hostState();
   hostKey = hostKeyOf(host);
   app.innerHTML = html + hostBarHtml();
-  if (scr !== 'game') ui.confirmEnd = false;
+  if (scr !== 'game' && scr !== 'exchange') ui.confirmEnd = false;   // 「ゲームを終了する」は交換の画面でも使える
   if (!host.gone) { ui.confirmAbandon = false; ui.confirmGoneLeave = false; }
   let ov = '';
   if (ui.confirmClose && (scr === 'wait' || scr === 'result')) ov = confirmCloseHtml();
@@ -661,6 +724,8 @@ function onView(v) {
   // すでにルームに入っている（リロードで戻れた）ときは、?room= より復帰を優先する
   if (v.room) { ui.joinCode = []; ui.focusJoinName = false; }
   if (prevMe !== v.me) { ui.selected.clear(); ui.bubble = null; }
+  // カード交換から本番に移ったら、交換で選んでいたカードの選択は残さない
+  if (prevPub?.phase === 'exchange' && v.pub?.phase !== 'exchange') ui.selected.clear();
   // （オンライン）通信のお知らせ（「ルームが閉じられました」など）
   if (v.conn && v.conn.seq > ui.seenConnSeq) {
     ui.seenConnSeq = v.conn.seq;
@@ -719,6 +784,17 @@ document.addEventListener('click', async e => {
     if (dragEndAt && performance.now() - dragEndAt < 400) { dragEndAt = 0; ui.longPressed = false; return; }
     if (ui.longPressed) { ui.longPressed = false; return; }
     const id = cardEl.dataset.card;
+    if (V?.pub?.phase === 'exchange') {
+      // カード交換：選べるのは、まだ渡していない上位の人だけ。渡す枚数まで
+      const gp = myGivePair();
+      if (!gp) return;
+      const lim = num(gp.count);
+      if (ui.selected.has(id)) ui.selected.delete(id);
+      else if (ui.selected.size >= lim) { toast(`渡すのは${num(lim)}枚です`, 'error'); return; }
+      else ui.selected.add(id);
+      render();
+      return;
+    }
     if (ui.selected.has(id)) ui.selected.delete(id);
     else if (ui.selected.size >= MAX_PLAY) { toast(`一度に出せるのは${MAX_PLAY}枚までです`, 'error'); return; }
     else ui.selected.add(id);
@@ -810,6 +886,12 @@ document.addEventListener('click', async e => {
     case 'play': {
       const ids = [...ui.selected];
       const r = await call(net.play(ids));
+      if (r?.ok) { ui.selected.clear(); render(); }
+      break;
+    }
+    case 'give': {
+      const ids = [...ui.selected];
+      const r = await call(net.give(ids));
       if (r?.ok) { ui.selected.clear(); render(); }
       break;
     }

@@ -78,7 +78,7 @@
             "$key": {
               ".write": "auth != null && auth.uid === $uid && (!newData.exists() || root.child('rooms').child($code).child('members').child($uid).exists())",
               ".validate": "newData.hasChildren(['type', 'at']) && $key.length <= 40",
-              "type": { ".validate": "newData.isString() && newData.val().matches(/^(play|pass|challenge)$/)" },
+              "type": { ".validate": "newData.isString() && newData.val().matches(/^(play|pass|challenge|give)$/)" },
               "cardIds": {
                 "$i": { ".validate": "$i.matches(/^[0-3]$/) && newData.isString() && newData.val().length <= 12" }
               },

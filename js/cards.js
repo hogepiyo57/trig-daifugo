@@ -150,6 +150,25 @@ export function cardExplainTex(c) {
   return `${cardTex(c)} = ${valueTex(cardValue(c))}`;
 }
 
+// ---- カード交換で使う「強い順」「弱い順」（革命なしの通常の強さ） ----
+// 強い順：ジョーカー → 値の大きい順。同じ強さのときはカードIDの順（文字コード順）で、毎回同じ結果になる。
+const idOrder = (a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+function strongFirst(a, b) {
+  if (a.joker !== b.joker) return a.joker ? -1 : 1;
+  if (!a.joker && a.rank !== b.rank) return b.rank - a.rank;
+  return idOrder(a, b);
+}
+function weakFirst(a, b) {
+  if (a.joker !== b.joker) return a.joker ? 1 : -1;
+  if (!a.joker && a.rank !== b.rank) return a.rank - b.rank;
+  return idOrder(a, b);
+}
+
+/** 手札（カードID）のうち、いちばん強いカード k 枚のID（強い順） */
+export const strongestCards = (ids, k) => ids.map(cardFromId).sort(strongFirst).slice(0, Math.max(0, k)).map(c => c.id);
+/** 手札（カードID）のうち、いちばん弱いカード k 枚のID（弱い順） */
+export const weakestCards = (ids, k) => ids.map(cardFromId).sort(weakFirst).slice(0, Math.max(0, k)).map(c => c.id);
+
 /** 手札の並べ替え（強さ順、ジョーカーは右端） */
 export function sortHand(cards, revolution = false) {
   return cards.slice().sort((a, b) => {

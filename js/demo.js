@@ -59,13 +59,28 @@ export function buildDemo(kind, { hint } = {}) {
     return { room, game: g, me: 'p1', bubble };
   }
 
-  if (kind === 'result') {
-    const { room, g: g0 } = base(4, { ...settings, maxPlayers: 4 }, rng);
+  if (kind === 'revolution') {
+    // 革命中の対戦画面（革命の状態だけを入れる）
+    const { room, g: g0 } = base(5, settings, rng);
+    const p5card = g0.hands.p5.find(id => !cardFromId(id).joker);
+    const g = must(g0, { type: 'play', pid: 'p5', cardIds: [p5card] });
+    g.revolution = true;
+    return { room, game: g, me: 'p1' };
+  }
+
+  if (kind === 'result' || kind.startsWith('exchange')) {
+    const n = kind === 'exchange-none' ? 5 : 4;
+    const { room, g: g0 } = base(n, { ...settings, maxPlayers: n }, rng);
     let g = g0;
     for (let step = 0; step < 3000 && g.phase !== 'finished'; step++) {
       g = must(g, randomAction(g, rng));
     }
-    return { room, game: g, me: 'p1' };
+    if (kind === 'result') return { room, game: g, me: 'p1' };
+    // 「もう一度」のあとのカード交換：exchange＝上位（渡すカードを選ぶ）／exchange-poor＝最下位／exchange-none＝交換なし（5人の3位）
+    const next = createGame({ settings: room.settings, players: room.members, rng, prev: g });
+    const rank = g.finished;
+    const me = kind === 'exchange-poor' ? rank[rank.length - 1] : kind === 'exchange-none' ? rank[2] : rank[0];
+    return { room, game: next, me };
   }
   return null;
 }
@@ -85,7 +100,7 @@ function randomAction(g, rng) {
   for (const id of hand) { const c = cardFromId(id); (groups[c.joker ? 'J' : c.rank] ||= []).push(id); }
   const sets = [];
   for (const ids of Object.values(groups)) for (let k = 1; k <= Math.min(4, ids.length); k++) sets.push(ids.slice(0, k));
-  const ok = sets.filter(ids => judgePlay(field, ids.map(cardFromId), { revolution: g.revolution }).legal);
+  const ok = sets.filter(ids => (!field || ids.length === field.count) && judgePlay(field, ids.map(cardFromId), { revolution: g.revolution }).legal);
   if (ok.length) return { type: 'play', pid, cardIds: ok[Math.floor(rng() * ok.length)] };
   if (g.field) return { type: 'pass', pid };
   return { type: 'play', pid, cardIds: [hand[0]] };

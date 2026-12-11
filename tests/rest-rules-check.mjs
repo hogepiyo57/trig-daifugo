@@ -189,6 +189,9 @@ try {
   expect('操作の at を過去の時刻にする（B）', false, await put(B, `rooms/${code}/actions/${B.uid}/k1`, { type: 'pass', at: 1 }));
   expect('操作の at を未来の時刻にする（B）', false, await put(B, `rooms/${code}/actions/${B.uid}/k1`, { type: 'pass', at: Date.now() + 600000 }));
   expect('操作の at をサーバ時刻にする（B）', true, await put(B, `rooms/${code}/actions/${B.uid}/k1`, { type: 'pass', at: SV }));
+  expect('カード交換の操作 give（cardIds つき・サーバ時刻）（B）', true, await put(B, `rooms/${code}/actions/${B.uid}/k3`, { type: 'give', cardIds: ['s1-cos60'], at: SV }));
+  expect('知らない操作の種類（type: hack）（B）', false, await put(B, `rooms/${code}/actions/${B.uid}/k4`, { type: 'hack', at: SV }));
+  expect('give の cardIds が5枚（B）', false, await put(B, `rooms/${code}/actions/${B.uid}/k5`, { type: 'give', cardIds: ['a', 'b', 'c', 'd', 'e'], at: SV }));
   expect('他人(B)の操作を C が書く', false, await put(C, `rooms/${code}/actions/${B.uid}/k2`, { type: 'pass', at: SV }));
   expect('ホストが操作を読む', true, await get(A, `rooms/${code}/actions`));
 
